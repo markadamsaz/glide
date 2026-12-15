@@ -41,6 +41,7 @@ Glide can draw on your screen (labels, arrows, circles, a live scoreboard). It u
 Click the Glide app (Dock, Finder or Spotlight) or choose "Open Glide…" from the menu-bar icon:
 - **Model**: switch the AI model any time (cost and speed shown for each), or type any OpenRouter model id.
 - **Memory**: teach Glide something in one line, and browse, search, edit or delete everything it remembers (marked "You taught this" or "Glide learned this").
+- **Usage**: what Glide has cost you today / last 7 days / this month / all time (with cost per request), a 14-day chart split into AI vs voice, spend by model, and your OpenRouter key's own totals and remaining limit. Glide's log is kept on this Mac in spending.json.
 - **Settings**: API key, speed, mouse speed, voice.
 
 ## Model

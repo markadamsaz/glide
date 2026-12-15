@@ -298,6 +298,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
         saidSinceUser = []
+        Spending.shared.countRequest()
         let sawLive = liveDelivered
         livePending = nil
         liveDelivered = nil
@@ -462,7 +463,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                     history.append(["role": "tool", "tool_call_id": c.id, "content": runner.result(for: c.id)])
                 }
             }
-            if res.cost > 0 { m.set { $0.cost += res.cost } }
+            if res.cost > 0 { m.set { $0.cost += res.cost }; Spending.shared.add(res.cost, model: settings.model, kind: .ai) }
             if !res.text.isEmpty && res.toolCalls.isEmpty && !stepIsPartial {
                 if let why = repeatReason(res.text) { Log.write("   text kept quiet (\(why))") }
                 else { noteSaid(res.text); let t = res.text; m.set { $0.reply = t }; speak(res.text) }

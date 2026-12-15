@@ -1,11 +1,14 @@
+import Charts
 import SwiftUI
 
 /// The window you get when you click the Glide app: pick the model, teach Glide things, browse its memory.
 struct HomeView: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case model = "Model", memory = "Memory", settings = "Settings"
+        case model = "Model", memory = "Memory", usage = "Usage", settings = "Settings"
         var id: String { rawValue }
-        var icon: String { self == .model ? "cpu" : self == .memory ? "brain.head.profile" : "gearshape" }
+        var icon: String {
+            switch self { case .model: "cpu"; case .memory: "brain.head.profile"; case .usage: "dollarsign.circle"; case .settings: "gearshape" }
+        }
     }
     @State var tab: Tab = .model
     let client: OpenRouterClient
@@ -42,6 +45,7 @@ struct HomeView: View {
                 switch tab {
                 case .model: ModelPane()
                 case .memory: MemoryPane()
+                case .usage: UsagePane()
                 case .settings: SettingsView(client: client)
                 }
             }
@@ -239,5 +243,116 @@ struct MemoryPane: View {
     private func save(_ n: Memory.Note) {
         _ = memory.remember(editText, replaces: n.id, byUser: true)
         editing = nil
+    }
+}
+
+struct UsagePane: View {
+    @ObservedObject var sp = Spending.shared
+    @ObservedObject var s = Settings.shared
+
+    private struct Bar: Identifiable { let id: String; let date: Date; let kind: String; let usd: Double }
+    private var bars: [Bar] {
+        (0..<14).reversed().flatMap { i -> [Bar] in
+            let date = Calendar.current.startOfDay(for: Date().addingTimeInterval(-Double(i) * 86400))
+            let d = sp.days[Spending.key(date)] ?? Spending.Day()
+            let k = Spending.key(date)
+            return [Bar(id: k + "a", date: date, kind: "AI", usd: d.ai), Bar(id: k + "v", date: date, kind: "Voice", usd: d.voice)]
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                PaneHeader(title: "Usage", subtitle: "What Glide has cost you. AI = the model working your screen; Voice = Whisper speech-to-text.")
+
+                HStack(spacing: 10) {
+                    stat("Today", sp.last(1))
+                    stat("Last 7 days", sp.last(7))
+                    stat("This month", sp.thisMonth)
+                    stat("All time", sp.allTime)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Last 14 days").font(.system(size: 13, weight: .semibold))
+                    Chart(bars) { b in
+                        BarMark(x: .value("Day", b.date, unit: .day), y: .value("USD", b.usd))
+                            .foregroundStyle(by: .value("Kind", b.kind))
+                            .cornerRadius(3)
+                    }
+                    .chartForegroundStyleScale(["AI": GlideColor.blue, "Voice": GlideColor.sky])
+                    .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Spending.money(d)) } } } }
+                    .chartXAxis { AxisMarks(values: .stride(by: .day, count: 2)) { _ in AxisValueLabel(format: .dateTime.month(.abbreviated).day()) } }
+                    .frame(height: 150)
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+
+                let month = sp.thisMonth
+                if !month.byModel.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("This month by model").font(.system(size: 13, weight: .semibold))
+                        ForEach(month.byModel.sorted { $0.value > $1.value }, id: \.key) { m, c in
+                            HStack {
+                                Text(Settings.modelChoices.first { $0.id == m }?.name ?? m).font(.system(size: 12))
+                                if m == s.model { Text("current").font(.system(size: 10)).foregroundStyle(GlideColor.blue) }
+                                Spacer()
+                                Text(Spending.money(c)).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                            }
+                            ProgressView(value: c, total: max(month.total, 0.000001)).tint(GlideColor.blue)
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Your OpenRouter key").font(.system(size: 13, weight: .semibold))
+                        Spacer()
+                        Button { sp.refreshAccount() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Refresh")
+                    }
+                    if let a = sp.account {
+                        HStack(spacing: 18) {
+                            mini("Today", a.daily); mini("This week", a.weekly); mini("This month", a.monthly); mini("Total", a.total)
+                        }
+                        if let limit = a.limit, let left = a.remaining {
+                            ProgressView(value: min(limit, max(0, limit - left)), total: limit).tint(left < limit * 0.15 ? .red : GlideColor.blue)
+                            Text("\(Spending.money(left)) left of your \(Spending.money(limit)) limit").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("Straight from OpenRouter, so it also counts anything else using this key. Updated \(a.fetched.formatted(.relative(presentation: .named))).")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Text(sp.accountError ?? "Loading…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+
+                Text("Glide's own counts started \(sp.since.formatted(date: .abbreviated, time: .omitted)). Earlier spending only shows in the OpenRouter totals.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(24)
+        }
+        .onAppear { sp.refreshAccount() }
+    }
+
+    private func stat(_ title: String, _ d: Spending.Day) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(Spending.money(d.total)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
+                .minimumScaleFactor(0.6).lineLimit(1)
+            Text(d.requests == 0 ? "no requests" : "\(d.requests) request\(d.requests == 1 ? "" : "s") · \(Spending.money(d.total / Double(d.requests))) each")
+                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+    }
+
+    private func mini(_ title: String, _ v: Double) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(Spending.money(v)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+        }
     }
 }

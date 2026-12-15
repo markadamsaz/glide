@@ -239,6 +239,9 @@ final class WhisperListener {
         let (data, resp) = try await session.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if let cost = ((json?["usage"] as? [String: Any])?["cost"] as? NSNumber)?.doubleValue {
+            Spending.shared.add(cost, model: Settings.shared.whisperModel, kind: .voice)
+        }
         guard (200..<300).contains(code), let text = json?["text"] as? String else {
             let msg = ((json?["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
             throw NSError(domain: "Glide", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
