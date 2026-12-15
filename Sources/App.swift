@@ -101,6 +101,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !AXScanner.hasPermission { AXScanner.requestPermission() }
         if !ScreenCapture.hasPermission { ScreenCapture.requestPermission() }
         if Settings.shared.apiKey.isEmpty { openSettings() } else { agent.startSession() }
+        if CommandLine.arguments.contains("--dev-inbox") { startDevInbox() }
+    }
+
+    /// Testing aid, only when launched with --dev-inbox: text written to
+    /// ~/Library/Application Support/Glide/inbox.txt is treated as typed input, then the file is deleted.
+    private var devTimer: Timer?
+    private func startDevInbox() {
+        let url = Settings.supportDir.appendingPathComponent("inbox.txt")
+        Log.write("dev inbox on: \(url.path)")
+        devTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+            try? FileManager.default.removeItem(at: url)
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty, let self else { return }
+            if !self.agent.sessionActive { self.agent.startSession() }
+            self.agent.userInput(t, spoken: false)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

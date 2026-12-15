@@ -31,6 +31,76 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var tookOver = false
     private var drawings: [String: Drawing] = [:]  // runner queue only
     private var drawCounter = 0
+    private var _lastRealApp: NSRunningApplication?
+    private var lastRealApp: NSRunningApplication? {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _lastRealApp }
+        set { flagLock.lock(); _lastRealApp = newValue; flagLock.unlock() }
+    }
+    private func setLastRealApp(_ a: NSRunningApplication) { lastRealApp = a }
+
+    // MARK: focus safety (runner queue)
+    /// The app the model is looking at. Keystrokes only go to it; clicks only land on its windows.
+    private var expectedPID: pid_t = 0
+    private var expectedName = ""
+    /// Set when the screen changed under us mid-batch: skip the rest and look again.
+    private(set) var batchAbort = false
+    func resetBatch() { batchAbort = false }
+
+    private var frontPID: pid_t { NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
+
+    /// Topmost regular app window under a global point (ignores Glide, menus, Dock, system UI).
+    private func appWindowOwner(at p: CGPoint) -> (pid: pid_t, name: String)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let me = ProcessInfo.processInfo.processIdentifier
+        for w in list { // front to back
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  (w[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0.05 else { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard r.contains(p) else { continue }
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            if layer != 0 {
+                // The Dock and similar keep invisible full-screen windows above everything: look past them.
+                let d = CGDisplayBounds(CGMainDisplayID())
+                if r.width >= d.width - 2 && r.height >= d.height - 2 { continue }
+                return nil // a real menu, popover or the Dock itself is on top: fine to click
+            }
+            let name = w[kCGWindowOwnerName as String] as? String ?? "another app"
+            return (pid, name)
+        }
+        return nil
+    }
+
+    /// nil if OK to send keystrokes, otherwise the reason not to.
+    private func keyboardBlocked() -> String? {
+        guard expectedPID != 0 else { return nil }
+        let f = frontPID
+        if f == expectedPID || f == ProcessInfo.processInfo.processIdentifier { return nil }
+        let name = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
+        batchAbort = true
+        return "NOT typed: keyboard focus is in \(name), not \(expectedName). Look at the new screenshot and bring \(expectedName) forward first."
+    }
+
+    /// The app Glide should look at and act on: the frontmost one, unless that is Glide itself.
+    private var targetApp: NSRunningApplication? {
+        let f = NSWorkspace.shared.frontmostApplication
+        if let f, f.processIdentifier != ProcessInfo.processInfo.processIdentifier { return f }
+        return lastRealApp
+    }
+
+    /// Before clicking or typing, make sure keyboard focus is in your app, not Glide's bar.
+    private func ensureTargetFocused() {
+        var needed = false
+        DispatchQueue.main.sync {
+            if NSApp.isActive || self.hud.panel.isKeyWindow {
+                needed = true
+                self.hud.panel.resignKey()
+                NSApp.deactivate()
+                self.lastRealApp?.activate()
+            }
+        }
+        if needed { usleep(150_000) }
+    }
 
     override init() {
         super.init()
@@ -42,6 +112,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         monitor.onDoubleEscape = { [weak self] in DispatchQueue.main.async { self?.stopSession() } }
         monitor.onUserMouse = { [weak self] in DispatchQueue.main.async { self?.userTookOver() } }
         monitor.isOwnUI = { [weak self] p in self?.hud.globalFrame.insetBy(dx: -4, dy: -4).contains(p) ?? false }
+        // Remember the last app you were really using, so Glide's own bar is never the "target".
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != me { lastRealApp = f }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { [weak self] n in
+            if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+               app.processIdentifier != me { self?.setLastRealApp(app) }
+        }
     }
 
     // MARK: session
@@ -51,6 +129,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func startSession() {
         guard !sessionActive else { hud.show(); return }
         sessionActive = true
+        Log.write("session start model=\(settings.model) speed=\(settings.speed.rawValue) ax=\(AXScanner.hasPermission) screen=\(ScreenCapture.hasPermission) key=\(!settings.apiKey.isEmpty)")
         history = []; requests = []; inbox = []
         ActionRunner.queue.async { self.drawings.removeAll() }
         m.set { $0.reply = ""; $0.heard = ""; $0.activity = ""; $0.state = .idle; $0.confirmText = nil }
@@ -72,6 +151,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             do {
                 try await capture.start(width: settings.speed.imageWidth, fps: settings.speed.captureFPS)
             } catch {
+                Log.write("capture failed: \(error.localizedDescription)")
                 ScreenCapture.requestPermission()
                 m.set { $0.state = .error; $0.reply = "Glide needs Screen Recording permission to see your screen. Turn it on in System Settings ▸ Privacy & Security, then restart Glide." }
             }
@@ -132,6 +212,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, sessionActive else { return }
         m.set { $0.heard = t }
+        Log.write("user (\(spoken ? "voice" : "typed")): \(t)")
         if confirmResolver != nil {
             let low = t.lowercased()
             if low.range(of: #"^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|confirm|approved?|go for it|please do)\b"#, options: .regularExpression) != nil {
@@ -142,6 +223,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
         inbox.append(t)
         requests.append(t)
+        if !spoken { DispatchQueue.main.async { self.hud.panel.resignKey(); NSApp.deactivate(); self.lastRealApp?.activate() } }
         if loopTask != nil {
             // New words while working: drop whatever the model was about to do and re-plan with them.
             interrupt = true
@@ -205,6 +287,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             // 2. Think, acting on each tool call the moment it has streamed in.
             m.set { $0.state = .thinking }
             let runner = ActionRunner(agent: self)
+            ActionRunner.queue.sync { self.resetBatch() }
             let parser = SSEToolParser()
             let t0 = CFAbsoluteTimeGetCurrent()
             var firstAt: CFAbsoluteTime = 0
@@ -231,6 +314,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             await runner.drain()
             let res = parser.result
             if firstAt > 0 { let ms = Int((firstAt - t0) * 1000); m.set { $0.lastStepMs = ms } }
+            Log.write("step \(steps): first output \(firstAt > 0 ? Int((firstAt - t0) * 1000) : -1) ms, total \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)) ms, tools \(res.toolCalls.map { "\($0.name)\($0.arguments)" }), text \"\(res.text.prefix(120))\", cost \(res.cost), tokens \(res.promptTokens)/\(res.completionTokens)\(failure.map { ", error: \($0.localizedDescription)" } ?? "")")
+            for c in res.toolCalls { Log.write("   \(c.name) -> \(runner.result(for: c.id))") }
 
             // 3. Remember what happened (tool calls must be paired with results).
             if !res.text.isEmpty || !res.toolCalls.isEmpty {
@@ -317,7 +402,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
     private func observe(speed: SpeedMode, asked requests: [String]) -> Observation {
         let jpeg = capture.latestJPEG(quality: speed.jpegQuality)
-        let scan = ax.scan(budget: speed.axBudget, visible: capture.displayBounds)
+        let target = targetApp
+        let scan = ax.scan(app: target, budget: speed.axBudget, visible: capture.displayBounds)
+        ActionRunner.queue.sync {
+            self.expectedPID = target?.processIdentifier ?? 0
+            self.expectedName = target?.localizedName ?? "the app"
+        }
+        Log.write("observe: app=\(scan.app) window=\"\(scan.window)\" elements=\(scan.elements.count) roots=\(scan.roots) visited=\(scan.visited) jpeg=\((jpeg?.count ?? 0) / 1024)KB quiet=\(Int(capture.quietFor * 1000))ms")
         let img = capture.imageSize
         let cur = capture.toImage(Input.cursor)
         let f = DateFormatter(); f.dateFormat = "EEE d MMM yyyy, HH:mm:ss"
@@ -409,12 +500,17 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         switch call.name {
         case "click":
+            ensureTargetFocused()
             guard let (p, label0) = target() else { return ("error: give element or x,y", false) }
             let label = label0 ?? ax.labelAt(p)
             if isSensitive(label) && !recentlyApproved {
                 if !askConfirm("Click “\(label ?? "this")”?") { return ("The user said NO to clicking \"\(label ?? "")\". Do not do it; ask what they want instead.", true) }
             }
             if shouldSkip { return ("skipped: interrupted by the user", false) }
+            if let owner = appWindowOwner(at: p), owner.pid != expectedPID, expectedPID != 0 {
+                batchAbort = true
+                return ("NOT clicked: that spot is covered by a \(owner.name) window, not \(expectedName). Bring \(expectedName) forward (open_app) or pick a visible spot.", false)
+            }
             let button: CGMouseButton = (a["button"] as? String) == "right" ? .right : .left
             let count = Int(num("clicks") ?? 1)
             var flags: CGEventFlags = []
@@ -432,6 +528,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             overlay.ripple(at: p)
             Input.click(at: p, button: button, count: count, flags: flags, glide: glide)
             hud.setClickThrough(false)
+            if expectedPID != 0, frontPID != expectedPID, frontPID != ProcessInfo.processInfo.processIdentifier {
+                // The click switched apps (Dock, another window...): stop and look before typing anywhere.
+                usleep(120_000)
+                batchAbort = true
+                expectedPID = frontPID
+                expectedName = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the app"
+            }
             let ip = capture.toImage(p)
             return ("clicked \(Int(ip.x)),\(Int(ip.y))\(label.map { " on \"\($0.prefix(40))\"" } ?? "")", false)
 
@@ -441,6 +544,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             return ("moved", false)
 
         case "drag":
+            ensureTargetFocused()
             guard let p1 = point("x", "y"), let p2 = point("to_x", "to_y") else { return ("error: need x,y,to_x,to_y", false) }
             act("Dragging")
             avoidHUD(p1); avoidHUD(p2)
@@ -449,6 +553,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             return ("dragged", false)
 
         case "scroll":
+            ensureTargetFocused()
             let p = target()?.0 ?? capture.toGlobal(CGPoint(x: capture.imageSize.width / 2, y: capture.imageSize.height / 2))
             let dy = Int(num("dy") ?? 0), dx = Int(num("dx") ?? 0)
             act("Scrolling")
@@ -456,18 +561,22 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             return ("scrolled dx=\(dx) dy=\(dy)", false)
 
         case "type":
+            ensureTargetFocused()
             let text = a["text"] as? String ?? ""
+            if let why = keyboardBlocked() { return (why, false) }
             act("Typing")
             Input.type(text, fast: speed == .fastest)
             if (a["submit"] as? Bool) == true { Input.key("return") }
             return ("typed \(text.count) characters", false)
 
         case "key":
+            ensureTargetFocused()
             let keys = a["keys"] as? String ?? ""
             let low = keys.lowercased()
             if (low.contains("cmd") || low.contains("ctrl")) && (low.hasSuffix("return") || low.hasSuffix("enter")) && !recentlyApproved {
                 if !askConfirm("Press \(keys) (this often sends)?") { return ("The user said NO. Do not send.", true) }
             }
+            if let why = keyboardBlocked() { return (why, false) }
             act("Pressing \(keys)")
             Input.key(keys, repeatCount: Int(num("repeat") ?? 1))
             return ("pressed \(keys)", false)
@@ -478,8 +587,26 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             p.arguments = ["-a", name]
+            p.standardError = FileHandle.nullDevice
             do { try p.run(); p.waitUntilExit() } catch { return ("error: \(error.localizedDescription)", false) }
-            return (p.terminationStatus == 0 ? "opened \(name)" : "error: no app called \(name)", false)
+            guard p.terminationStatus == 0 else { return ("error: no app called \(name)", false) }
+            // Wait until it is really in front, so the next keystrokes land in it (not in the old app).
+            let want = name.lowercased().replacingOccurrences(of: ".app", with: "")
+            let deadline = Date().addingTimeInterval(5)
+            var ready = false
+            while Date() < deadline {
+                if let f = NSWorkspace.shared.frontmostApplication,
+                   (f.localizedName ?? "").lowercased() == want
+                    || f.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() == want {
+                    ready = true; break
+                }
+                usleep(50_000)
+            }
+            usleep(250_000) // let its first window appear
+            if ready, let f = NSWorkspace.shared.frontmostApplication {
+                expectedPID = f.processIdentifier; expectedName = f.localizedName ?? name
+            }
+            return (ready ? "opened \(name); it is now in front" : "asked macOS to open \(name) but it is not in front yet; check the screen", false)
 
         case "open_url":
             guard let s = a["url"] as? String, let url = URL(string: s.contains("://") ? s : "https://\(s)") else { return ("error: bad url", false) }
@@ -587,8 +714,8 @@ final class ActionRunner {
 
     func enqueue(_ call: ToolCall) {
         Self.queue.async {
-            if self.finished || self.agent.shouldSkip {
-                self.results[call.id] = "skipped: interrupted by the user"
+            if self.finished || self.agent.shouldSkip || self.agent.batchAbort {
+                self.results[call.id] = self.agent.batchAbort ? "skipped: the screen changed, look again first" : "skipped: interrupted by the user"
                 return
             }
             let (r, fin) = self.agent.execute(call)

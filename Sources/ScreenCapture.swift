@@ -50,8 +50,10 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let s = stream else { return }
         stream = nil
         try? await s.stopCapture()
-        lock.lock(); latest = nil; lock.unlock()
+        clearLatest()
     }
+
+    private func clearLatest() { lock.lock(); latest = nil; latestAt = 0; lock.unlock() }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sb.isValid, let pb = sb.imageBuffer else { return }

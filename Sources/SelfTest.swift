@@ -59,7 +59,11 @@ enum SelfTest {
         }
         let ax = AXScanner()
         let t3 = CFAbsoluteTimeGetCurrent()
-        let scan = ax.scan(budget: 0.15, visible: CGDisplayBounds(CGMainDisplayID()))
+        var scan = ax.scan(app: nil, budget: 0.15, visible: CGDisplayBounds(CGMainDisplayID()))
+        print("AX first pass: roots \(scan.roots), visited \(scan.visited), elements \(scan.elements.count)")
+        try? await Task.sleep(nanoseconds: 800_000_000) // Electron/Chrome build their tree after being asked
+        scan = ax.scan(app: nil, budget: 0.15, visible: CGDisplayBounds(CGMainDisplayID()))
+        print("AX second pass: roots \(scan.roots), visited \(scan.visited)")
         print("AX: \(scan.app) — \(scan.elements.count) elements in \(Int((CFAbsoluteTimeGetCurrent() - t3) * 1000)) ms\(scan.truncated ? " (truncated)" : "")")
         for e in scan.elements.prefix(8) { print("   [\(e.id)] \(e.role) \"\(e.label)\" \(Int(e.frame.midX)),\(Int(e.frame.midY))") }
         await MainActor.run {

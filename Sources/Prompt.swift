@@ -12,6 +12,9 @@ enum Prompt {
     - Speed matters more than anything. Call several tools in one turn whenever you can predict the result \
     (e.g. click a field, type, press return). Don't narrate. Don't re-check things you can already see.
     - Prefer keyboard shortcuts and `open_app` / `open_url` over hunting through menus.
+    - Only click what is visible: an element can be listed but hidden behind another window. Glide refuses clicks \
+    that would land on another app's window and refuses to type when a different app has focus; if that happens, \
+    bring the right app forward first (open_app) and look again.
     - After acting you automatically get a new screenshot. Look at it, fix mistakes quickly, keep going.
     - When the whole request is done, call `done` with a very short summary (a few words). \
     If the user only asked a question, answer it with `say` (or plain text) and call `done`.

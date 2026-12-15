@@ -28,10 +28,10 @@ final class AXScanner {
         _ = AXIsProcessTrustedWithOptions(opts)
     }
 
-    struct Scan { let app: String; let window: String; let elements: [UIElementInfo]; let truncated: Bool }
+    struct Scan { let app: String; let window: String; let elements: [UIElementInfo]; let truncated: Bool; var roots = 0; var visited = 0 }
 
-    func scan(budget: Double, maxCount: Int = 180, visible: CGRect) -> Scan {
-        guard let front = NSWorkspace.shared.frontmostApplication else {
+    func scan(app target: NSRunningApplication?, budget: Double, maxCount: Int = 180, visible: CGRect) -> Scan {
+        guard let front = target ?? NSWorkspace.shared.frontmostApplication else {
             return Scan(app: "?", window: "", elements: [], truncated: false)
         }
         let pid = front.processIdentifier
@@ -69,7 +69,7 @@ final class AXScanner {
             guard AXUIElementCopyMultipleAttributeValues(el, Self.attrs, [], &values) == .success,
                   let v = values as? [AnyObject], v.count == 10 else { continue }
             let role = v[0] as? String ?? ""
-            if let kids = v[7] as? [AXUIElement] { queue.append(contentsOf: kids) }
+            if let kids = Self.elements(v[7]) { queue.append(contentsOf: kids) }
             guard Self.interactive.contains(role) else { continue }
             guard let frame = Self.frame(pos: v[5], size: v[6]), frame.width >= 3, frame.height >= 3,
                   frame.intersects(visible) else { continue }
@@ -80,7 +80,7 @@ final class AXScanner {
             out.append(UIElementInfo(id: out.count + 1, role: String(role.dropFirst(2)), label: label, frame: frame))
         }
         lastElements = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) })
-        return Scan(app: front.localizedName ?? "?", window: windowTitle, elements: out, truncated: truncated)
+        return Scan(app: front.localizedName ?? "?", window: windowTitle, elements: out, truncated: truncated, roots: roots.count, visited: visited)
     }
 
     /// Label of whatever control is under a global point (used for the send/delete safety check).
@@ -102,10 +102,23 @@ final class AXScanner {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
+    /// Reads one attribute. Accessibility objects are type-checked by hand: Swift's `as?` can't
+    /// tell CF types apart and would happily treat a string as an element.
     private func copy<T>(_ el: AXUIElement, _ attr: String) -> T? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let v else { return nil }
+        if T.self == AXUIElement.self {
+            return CFGetTypeID(v) == AXUIElementGetTypeID() ? (v as! T) : nil
+        }
+        if T.self == [AXUIElement].self {
+            return Self.elements(v) as? T
+        }
         return v as? T
+    }
+
+    static func elements(_ v: AnyObject) -> [AXUIElement]? {
+        guard CFGetTypeID(v) == CFArrayGetTypeID(), let arr = v as? [AnyObject] else { return nil }
+        return arr.filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }
     }
 
     private static func text(_ o: AnyObject) -> String? {
