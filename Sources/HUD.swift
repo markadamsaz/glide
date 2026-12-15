@@ -94,7 +94,8 @@ struct HUDView: View {
                     Text(c).font(.system(size: 13, weight: .semibold)).lineLimit(2)
                     Spacer()
                     Button("Cancel") { m.onConfirm?(false) }.keyboardShortcut(.cancelAction)
-                    Button("Go ahead") { m.onConfirm?(true) }.keyboardShortcut(.defaultAction)
+                    // ⌘Return, never plain Return: a stray Return keypress must not approve a send/delete.
+                    Button("Go ahead ⌘↩") { m.onConfirm?(true) }.keyboardShortcut(.return, modifiers: .command)
                 }
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.yellow.opacity(0.15)))

@@ -84,8 +84,16 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     /// The app Glide should look at and act on: the frontmost one, unless that is Glide itself.
     private var targetApp: NSRunningApplication? {
         let f = NSWorkspace.shared.frontmostApplication
-        if let f, f.processIdentifier != ProcessInfo.processInfo.processIdentifier { return f }
-        return lastRealApp
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let f, f.processIdentifier != me { return f }
+        if let l = lastRealApp, !l.isTerminated { return l }
+        // Just launched: use the app owning the topmost normal window on screen.
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in list where (w[kCGWindowLayer as String] as? Int) == 0 {
+            if let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+               let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular { return app }
+        }
+        return nil
     }
 
     /// Before clicking or typing, make sure keyboard focus is in your app, not Glide's bar.
@@ -96,7 +104,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 needed = true
                 self.hud.panel.resignKey()
                 NSApp.deactivate()
-                self.lastRealApp?.activate()
+                self.targetApp?.activate()
             }
         }
         if needed { usleep(150_000) }
@@ -107,7 +115,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         tts.delegate = self
         m.onSubmit = { [weak self] t in self?.userInput(t, spoken: false) }
         m.onStop = { [weak self] in self?.stopSession() }
-        m.onConfirm = { [weak self] ok in self?.resolveConfirm(ok) }
+        m.onConfirm = { [weak self] ok in Log.write("confirm \(ok ? "approved" : "declined") with the bar's button"); self?.resolveConfirm(ok) }
         m.onToggleMic = { [weak self] in self?.toggleMic() }
         monitor.onDoubleEscape = { [weak self] in DispatchQueue.main.async { self?.stopSession() } }
         monitor.onUserMouse = { [weak self] in DispatchQueue.main.async { self?.userTookOver() } }
@@ -216,6 +224,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         if confirmResolver != nil {
             let low = t.lowercased()
             if low.range(of: #"^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|confirm|approved?|go for it|please do)\b"#, options: .regularExpression) != nil {
+                Log.write("confirm approved by \(spoken ? "voice" : "typing"): \(t)")
                 resolveConfirm(true); return
             }
             resolveConfirm(false)
@@ -223,7 +232,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
         inbox.append(t)
         requests.append(t)
-        if !spoken { DispatchQueue.main.async { self.hud.panel.resignKey(); NSApp.deactivate(); self.lastRealApp?.activate() } }
+        if !spoken { DispatchQueue.main.async { self.hud.panel.resignKey(); NSApp.deactivate(); self.targetApp?.activate() } }
         if loopTask != nil {
             // New words while working: drop whatever the model was about to do and re-plan with them.
             interrupt = true
@@ -458,6 +467,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     /// Blocks the action queue until you approve or decline (or 60 s pass).
     func askConfirm(_ what: String) -> Bool {
         if recentlyApproved { return true }
+        Log.write("confirm asked: \(what)")
         let sem = DispatchSemaphore(value: 0)
         var answer = false
         DispatchQueue.main.async {
@@ -466,6 +476,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             NSSound(named: "Tink")?.play()
         }
         if sem.wait(timeout: .now() + 60) == .timedOut {
+            Log.write("confirm timed out: declined")
             DispatchQueue.main.async { self.resolveConfirm(false) }
             return false
         }
@@ -579,6 +590,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             if let why = keyboardBlocked() { return (why, false) }
             act("Pressing \(keys)")
             Input.key(keys, repeatCount: Int(num("repeat") ?? 1))
+            if low.contains("cmd") || low.contains("ctrl") {
+                // Shortcuts often open a window or tab: give it a moment before the next keystrokes.
+                let before = capture.quietFor
+                usleep(120_000)
+                var waited = 0
+                while waited < 600, capture.quietFor > before + 0.1 || capture.quietFor < 0.08 { usleep(30_000); waited += 30 }
+            }
             return ("pressed \(keys)", false)
 
         case "open_app":
@@ -621,6 +639,16 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "draw":
             return (draw(a, num: num), false)
+
+        case "find_text":
+            let q = a["text"] as? String ?? ""
+            guard !q.isEmpty, let img = capture.latestCGImage() else { return ("error: nothing to search", false) }
+            act("Reading the screen")
+            let hits = TextFinder.find(q, in: img)
+            if hits.isEmpty { return ("no visible text matching \"\(q)\"", false) }
+            return (hits.map { h in
+                "\"\(h.text.prefix(60))\" box x=\(Int(h.box.minX)) y=\(Int(h.box.minY)) w=\(Int(h.box.width)) h=\(Int(h.box.height)) center=\(Int(h.box.midX)),\(Int(h.box.midY))"
+            }.joined(separator: "\n"), false)
 
         case "clear_drawings":
             let id = a["id"] as? String

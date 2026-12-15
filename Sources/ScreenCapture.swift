@@ -84,6 +84,13 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    func latestCGImage() -> CGImage? {
+        lock.lock(); let pb = latest; lock.unlock()
+        guard let pb else { return nil }
+        let img = CIImage(cvPixelBuffer: pb)
+        return ci.createCGImage(img, from: img.extent)
+    }
+
     func latestJPEG(quality: Double) -> Data? {
         lock.lock(); let pb = latest; lock.unlock()
         guard let pb else { return nil }

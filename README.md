@@ -11,7 +11,7 @@ open ~/Applications/Glide.app
 
 1. **Settings** opens on first launch. Paste your OpenRouter key (`sk-or-…`), then click **Save key** and **Test**. The key is saved only in `~/Library/Application Support/Glide/openrouter.key`, which only your user can read. Setting `OPENROUTER_API_KEY` in the environment also works.
 2. Allow these in **System Settings ▸ Privacy & Security**: **Accessibility**, **Screen Recording**, **Microphone** and **Speech Recognition**. Quit and reopen Glide after granting Screen Recording.
-   - The build is ad-hoc signed, so macOS treats each rebuild as a new app. Re-tick Accessibility and Screen Recording after every `./build.sh`.
+   - `build.sh` signs Glide with a private key it creates once in `signing/` (never committed), so permissions survive rebuilds.
 
 ## Using it
 
@@ -23,9 +23,9 @@ open ~/Applications/Glide.app
 | Stop instantly | **Esc Esc** or the red stop button |
 | Take over | Move your mouse. Glide pauses until you say or type something |
 | Speed | **Default** / **Fastest** toggle in the bar |
-| Approvals | Before sending, deleting, posting, buying or paying, Glide asks first. Say "yes" / "go ahead", or click **Go ahead** |
+| Approvals | Before sending, deleting, posting, buying or paying, Glide asks first. Say "yes" / "go ahead", click **Go ahead**, or press **⌘↩**. A plain Return never approves. Glide checks Send/Delete/Pay-type buttons itself, even if the model forgets to ask |
 
-Glide can draw on your screen (labels, arrows, circles, a live scoreboard). Ask it to "show me where to click" or "draw that".
+Glide can draw on your screen (labels, arrows, circles, a live scoreboard). It uses on-device text recognition (`find_text`) to find the exact position of words before drawing around them. Ask it to "show me where to click" or "draw that".
 
 ## How it works
 
@@ -50,9 +50,18 @@ The bar shows each step's response time in ms and the session cost so far.
 
 Skydive streams video straight into a model running on OpenAI's own servers. Glide instead goes through OpenRouter, one request per step. The first token of each step usually takes 0.4–2 s, depending on the model and provider. Glide claws back speed by acting while the model is still streaming, doing several actions per step, using Accessibility targets, and waiting only as long as the screen needs. Expect roughly 1–3 actions per second on simple UI work, not Skydive's 300 clicks a minute.
 
+## Focus safety
+
+Glide never clicks a spot that's covered by another app's window, and never types or presses keys unless the app it's looking at is in front. If a click switches apps, it stops and looks again before doing anything else.
+
+## Log
+
+`~/Library/Logs/Glide.log` records each step: timings, tool calls, results, and how each approval was given. It contains no screenshots or audio.
+
 ## Tests
 
 ```bash
 build/Glide.app/Contents/MacOS/Glide --parse-test   # streaming parser, no key needed
 build/Glide.app/Contents/MacOS/Glide --self-test    # screen capture, accessibility scan, overlay; never clicks
+open ~/Applications/Glide.app --args --dev-inbox    # then write a task to ~/Library/Application Support/Glide/inbox.txt
 ```

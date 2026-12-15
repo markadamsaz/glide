@@ -31,6 +31,8 @@ enum Prompt {
     Use it when the user asks you to show, point at, label, sketch, score or explain something, or when teaching them \
     where to click. Drawings don't appear in the screenshot; the message lists them. Reuse an `id` to update one \
     (e.g. a scoreboard). Clear drawings that are no longer useful.
+    - To circle, underline or label specific words, call `find_text` first and draw from the exact box it returns \
+    (circle center = box center, radius ≈ half the box width + 12). Don't guess text positions by eye.
 
     Safety
     - Before anything that sends, posts, deletes permanently, buys, pays or moves money, call `confirm` with a short \
@@ -84,6 +86,9 @@ enum Prompt {
             "size": ["type": "number", "description": "font size for text, default 30"],
             "line_width": num,
         ], ["shape"]),
+        fn("find_text", "Find visible words on screen with on-device text recognition. Returns exact boxes in screenshot pixels. Use it before drawing around/next to text, or to click text that isn't in the elements list.", [
+            "text": str,
+        ], ["text"]),
         fn("clear_drawings", "Remove one drawing by id, or all drawings if no id.", ["id": str]),
         fn("say", "Show a short message to the user (and speak it if voice replies are on).", ["text": str], ["text"]),
         fn("confirm", "Ask the user to approve a consequential action (send, post, delete, buy, pay). Returns APPROVED or DECLINED.", [
