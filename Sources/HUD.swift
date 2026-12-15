@@ -114,13 +114,22 @@ struct StatusPill: View {
     private func mode(_ now: Date) -> Mode {
         if m.confirmText != nil { return .confirm }
         if m.typing { return .typing }
-        let busy = m.state == .thinking || m.state == .acting
-        let keep: TimeInterval = m.state == .error ? 30 : 8
-        if !m.reply.isEmpty, busy || now.timeIntervalSince(m.replyAt) < keep { return .reply }
+        // A reply only stays up briefly: an old "Emailed Robert" must never sit there while Glide does something else.
+        // (Each new request also clears it.) A question stays longer so there's time to answer.
+        let keep: TimeInterval = m.state == .error ? 30 : (m.reply.hasSuffix("?") ? 20 : 6)
+        if !m.reply.isEmpty, now.timeIntervalSince(m.replyAt) < keep { return .reply }
         return .status
     }
 
-    private var status: String {
+    /// The user's own words for a moment after they say them, so it's obvious Glide is hearing them.
+    private func heardNow(_ now: Date) -> String? {
+        guard !m.heard.isEmpty, now.timeIntervalSince(m.heardAt) < 2.5 else { return nil }
+        let h = m.heard
+        return "“" + (h.count > 42 ? "…" + h.suffix(41) : h) + "”"
+    }
+
+    private func status(_ now: Date) -> String {
+        if m.state == .listening || m.state == .idle, m.micOn, let h = heardNow(now) { return h }
         if m.state == .acting, !m.activity.isEmpty { return m.activity }
         if m.state == .paused { return "Paused – you have control" }
         if m.state == .listening, !m.micOn { return "Ready" }
@@ -130,7 +139,7 @@ struct StatusPill: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
             let md = mode(ctx.date)
-            content(md)
+            content(md, now: ctx.date)
                 .padding(.leading, md == .status ? 11 : 8)
                 .padding(.trailing, md == .status ? 4 : 8)   // expanded: equal sides, so text sits dead centre
                 .padding(.vertical, md == .status ? 4 : 8)
@@ -145,14 +154,14 @@ struct StatusPill: View {
         .environment(\.colorScheme, .light)
     }
 
-    @ViewBuilder private func content(_ md: Mode) -> some View {
+    @ViewBuilder private func content(_ md: Mode, now: Date) -> some View {
         switch md {
         case .status:
             HStack(spacing: 7) {
                 if m.state == .error {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(.orange)
                 }
-                Text(status).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.black.opacity(0.82))
+                Text(status(now)).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.black.opacity(0.82))
                     .lineLimit(1).truncationMode(.tail).frame(maxWidth: 230).fixedSize()
                     .contentTransition(.opacity)
                 stop
@@ -187,6 +196,9 @@ struct StatusPill: View {
                             .background(Capsule().fill(GlideColor.blue))
                     }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
                 }
+                Text(heardNow(now) ?? "Say “go ahead” or “no”")
+                    .font(.system(size: 11)).foregroundStyle(Color.black.opacity(heardNow(now) == nil ? 0.4 : 0.7))
+                    .lineLimit(1)
             }
             .padding(.trailing, 9)
             .frame(width: 290)

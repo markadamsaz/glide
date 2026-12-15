@@ -74,7 +74,7 @@ Switch to Sonnet in Settings for the most reliable recovery when things go wrong
 
 ## Acting while you talk
 
-Like Skydive, Glide starts before you finish a sentence. Apple's on-device recognizer streams your words instantly, and as soon as they contain a complete, harmless first step ("Open Notes and…", "Go to YouTube and…"), the model does it while you keep talking. It won't type words you're still saying, and it can't send, delete, confirm or finish mid-sentence (Glide refuses those in code, not just in the prompt). When you pause, Whisper's accurate transcript arrives as "user finished speaking", and Glide does only what's left, or fixes course if the ending changed the meaning. If Whisper is slow (it sometimes takes 5–10 s on OpenRouter), a backup request goes out after 1.8 s. Turn it off in Settings ▸ "Start acting while I'm still talking".
+Like Skydive, Glide starts before you finish a sentence. Apple's on-device recognizer streams your words instantly, and as soon as they name an app or site to open ("Open Notes and…", "Go to YouTube and…"), the model opens it while you keep talking. It won't click, type or press keys mid-sentence, and it can't send, delete, confirm or finish mid-sentence (Glide refuses those in code, not just in the prompt). When you pause, Whisper's accurate transcript arrives as "user finished speaking", and Glide does only what's left, or fixes course if the ending changed the meaning. If Whisper is slow (it sometimes takes 5–10 s on OpenRouter), a backup request goes out after 1.8 s. Turn it off in Settings ▸ "Start acting while I'm still talking".
 
 Testing: `Glide --dump-prompt` prints the system prompt and tools for offline model tests. With `--dev-inbox`, inbox lines starting with `~` are live words and lines starting with `!` are finished speech.
 
@@ -124,9 +124,24 @@ After opening, Glide waits for the new window's controls to finish loading befor
 - `Guardrails.swift`; tested by `Glide --parse-test` and `Glide --guard-probe`.
 
 ## Acting while you talk
-- Starts on each settled part of a sentence: "open Calculator and see what 58 times 19 is and then go into Maps…"
-  opens Calculator and works out the answer before you finish speaking.
-- Mid-sentence it only opens apps/sites you have actually named (no guessing from "go on…" or from memory).
+- Mid-sentence it only opens apps/sites you have actually named ("open Calculator and…"), and can start live
+  dictation. It never clicks, types or presses keys until you finish speaking (enforced in code): half a sentence
+  ("click that bookmark…") is not enough to know what you mean.
+
+## Precise, and honest about what it did
+- **Waits for the result before reporting.** After a click, key, drag, scroll or submit, Glide refuses `done` and
+  `say` in that same turn. It looks at the new screen first, so it can't say "sent" before the email has gone, and it
+  sees the pop-up or second button that still needs a click.
+- **Stops when the screen changes.** If a click opens a new page, window, menu or pop-up, the rest of that turn
+  (planned for the old screen) is dropped and Glide looks again.
+- **Checks where it clicks.** Each click names its `target` ("Send", "Email List"). Clicking by position snaps to
+  the listed control with those words; if the spot shows different words, Glide finds the right words on screen or
+  refuses the click.
+- **The pill is always current.** Old replies disappear when you start a new request and after a few seconds; while
+  listening it echoes your words, and "Go ahead / Cancelled" shows the moment you answer.
+- **Answers to "Go ahead?" are instant.** Your OK is taken from Apple's live words (no waiting for Whisper), any
+  natural yes works ("alright, go ahead", "um, yes"), "no / wait / don't" always declines, and "um" keeps waiting
+  instead of being counted as a no.
 - Corrections ("no sorry", "actually", "I meant") drop any stale action already on its way, and it undoes gently
   (never by quitting apps). A step cut off by new words is retried instead of silently stopping.
 

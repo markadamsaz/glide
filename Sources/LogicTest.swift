@@ -65,6 +65,31 @@ enum LogicTest {
             check(ok == want, "open \"\(target.prefix(50))\" for \"\(ask)\" = \(want)")
         }
 
+        // Answers to "Go ahead?": any natural yes approves, a no always wins, filler keeps waiting (never a silent decline).
+        let answers: [(String, ConfirmWords.Answer)] = [
+            ("Go ahead", .approve), ("Go ahead.", .approve), ("Alright, go ahead", .approve), ("Um, yes", .approve),
+            ("Yeah send it", .approve), ("Okay", .approve), ("Sure.", .approve), ("Please do", .approve), ("Sounds good", .approve),
+            ("Yes please", .approve), ("Glide go ahead", .approve), ("Do it", .approve),
+            ("No", .decline), ("No, don't send it", .decline), ("Wait", .decline), ("Hold on", .decline), ("Cancel", .decline),
+            ("Don't", .decline), ("Not yet", .decline), ("Okay wait", .decline), ("Never mind", .decline),
+            ("Um", .unclear), ("Uh", .unclear), ("Now please", .unclear), ("Click the second one", .unclear),
+        ]
+        for (s, want) in answers { check(ConfirmWords.classify(s) == want, "answer \"\(s)\" -> \(want) (got \(ConfirmWords.classify(s)))") }
+        check(ConfirmWords.isFiller("Um") && ConfirmWords.isFiller("uh, hmm") && !ConfirmWords.isFiller("Send it to Dana"), "filler words keep the question open")
+        check(ConfirmWords.isBareAnswer("Go ahead.") && !ConfirmWords.isBareAnswer("Yes and then open the next email and send that one too"), "bare answers vs. new instructions")
+
+        // Click targets: the words it meant vs. the words under the pointer.
+        let targets: [(String, String?, Bool?)] = [
+            ("Send", "→Send", true), ("Email List", "• Email List", true), ("Robert Abella", "Robert Abella", true),
+            ("bookmark under AI email generator", "Sign In", false), ("Generate Emails", "Generate Emails", true),
+            ("Open in Outlook", "7 Open in Outlook", true), ("bookmark icon", "AI Email Generator", nil),
+            ("Send", nil, nil), ("Mail - Mark - Outlook tab", "New Tab", false),
+        ]
+        for (t, l, want) in targets {
+            let got = TargetMatch.matches(target: t, label: l)
+            check(got == want, "target \"\(t)\" vs \"\(l ?? "nil")\" = \(String(describing: want)) (got \(String(describing: got)))")
+        }
+
         print(fails == 0 ? "ALL PASS" : "\(fails) FAILED")
         return fails == 0
     }

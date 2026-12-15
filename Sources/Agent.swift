@@ -41,6 +41,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         set { flagLock.lock(); _interrupt = newValue; flagLock.unlock() }
     }
     private var confirmResolver: ((Bool) -> Void)?
+    /// An OK/No was just taken from live words: its finished transcript must not count as a new request (main thread).
+    private var answeredLiveUntil: CFAbsoluteTime = 0
     private var approvedUntil: CFAbsoluteTime = 0
     // Commit gate: each time the user asks to save/submit/create, one commit button may be pressed (flagLock).
     private var _commitAllowance = 0
@@ -312,14 +314,27 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         guard !t.isEmpty, sessionActive else { return }
         m.set { $0.heard = t }
         Log.write("user (\(spoken ? "voice" : "typed")): \(t)")
+        // The finished transcript of an answer Glide already took from the live words: nothing new, drop it.
+        if spoken, confirmResolver == nil, CFAbsoluteTimeGetCurrent() < answeredLiveUntil, ConfirmWords.isBareAnswer(t) {
+            answeredLiveUntil = 0
+            Log.write("already answered from live words: \(t)")
+            return
+        }
         if confirmResolver != nil {
-            let low = t.lowercased()
-            if low.range(of: #"^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|send|save|save it|save lead|submit|create it|add it|confirm|approved?|go for it|please do)\b"#, options: .regularExpression) != nil {
+            switch ConfirmWords.classify(t) {
+            case .approve:
                 Log.write("confirm approved by \(spoken ? "voice" : "typing"): \(t)")
                 resolveConfirm(true); return
+            case .decline:
+                Log.write("confirm declined by \(spoken ? "voice" : "typing"): \(t)")
+                resolveConfirm(false)
+                if ConfirmWords.isBareAnswer(t) { return }   // "no, send it to Dana instead" carries on below
+            case .unclear:
+                // "um", "uh": keep waiting. A real sentence is a new instruction: decline and follow it.
+                if ConfirmWords.isFiller(t) { Log.write("confirm still waiting (filler: \(t))"); return }
+                Log.write("confirm declined: the user said something else")
+                resolveConfirm(false)
             }
-            resolveConfirm(false)
-            if low.range(of: #"^(no|nope|cancel|stop|don't|do not|wait|hold on)\b"#, options: .regularExpression) != nil { return }
         }
         // Instant local commands (like Freefall's stop grammar): no model round-trip, so they work mid-action.
         let cmd = t.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
@@ -339,6 +354,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         talkOnly = intent != .task
         if intent != .task { Log.write("intent: \(intent) (answer only, no screen actions)") }
         saidSinceUser = []; repeatSigs = []
+        // A new request: whatever Glide said for the last one is out of date, so the pill shows what's happening now.
+        m.set { $0.reply = ""; $0.activity = "" }
         m.requestStartCost = m.cost
         Spending.shared.countRequest()
         let sawLive = liveDelivered
@@ -369,7 +386,18 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func livePartial(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if sessionActive, dictating { updateDictation(t); return }
-        guard sessionActive, settings.actWhileTalking, confirmResolver == nil, m.state != .paused else { return }
+        // Waiting for an OK: Apple's live words arrive at once, Whisper can take seconds. Answer from the live words.
+        if sessionActive, confirmResolver != nil {
+            let a = ConfirmWords.classify(t)
+            guard a != .unclear, ConfirmWords.isBareAnswer(t) else { return }
+            Log.write("confirm \(a == .approve ? "approved" : "declined") by voice (live): \(t)")
+            answeredLiveUntil = CFAbsoluteTimeGetCurrent() + 8
+            resolveConfirm(a == .approve)
+            return
+        }
+        // The rest of an answer already taken ("go ahead" → "go ahead and send it") isn't a new request.
+        if CFAbsoluteTimeGetCurrent() < answeredLiveUntil, ConfirmWords.isBareAnswer(t) { return }
+        guard sessionActive, settings.actWhileTalking, m.state != .paused else { return }
         // A question or chat ("can you hear me", "who was…") is answered once they finish, never acted on early.
         if Intent.of(t) != .task, livePending == nil, liveDelivered == nil { return }
         talkOnly = false
@@ -379,6 +407,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         // Only bother the model when at least two more words have settled than it has already seen.
         let seen = (livePending ?? liveDelivered)?.split(whereSeparator: { $0.isWhitespace }).count ?? 0
         guard words.count >= seen + 2 || seen == 0 else { return }
+        if seen == 0 { m.set { $0.reply = ""; $0.activity = "" } }   // a new request is starting: old text is stale
         livePending = t
         Log.write("user (still speaking): \(t)")
         if loopTask == nil { startLoop() }
@@ -402,7 +431,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         guard let r = confirmResolver else { return }
         confirmResolver = nil
         if ok { approvedUntil = CFAbsoluteTimeGetCurrent() + 20 }
-        m.set { $0.confirmText = nil; $0.state = .acting }
+        // Show at once that the answer was heard.
+        m.set { $0.confirmText = nil; $0.reply = ""; $0.state = .acting; $0.activity = ok ? "Going ahead" : "Cancelled" }
         r(ok)
     }
 
@@ -716,7 +746,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         var answer = false
         DispatchQueue.main.async {
             self.confirmResolver = { ok in answer = ok; sem.signal() }
-            self.m.set { $0.state = .confirming; $0.confirmText = what }
+            self.m.set { $0.state = .confirming; $0.confirmText = what; $0.reply = ""; $0.heard = "" }
             NSSound(named: "Tink")?.play()
         }
         if sem.wait(timeout: .now() + 60) == .timedOut {
@@ -744,6 +774,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             batchAbort = true
             Log.write("dropped stale \(call.name): user corrected themselves")
             return ("skipped: the user just corrected themselves; look at their newest words", false)
+        }
+        if stepIsPartial, ["click", "type", "key", "drag", "scroll", "move"].contains(call.name) {
+            // Acting on half a sentence is how it clicked the wrong bookmark and "Sign In": wait for the whole request.
+            Log.write("held mid-sentence: \(call.name) (the user is still speaking)")
+            return ("NOT done: the user is still speaking. While they talk you may only open apps or sites they named (open_app/open_url) or start `dictate`. Clicks, typing and keys wait until they finish; their finished words come next. Reply with no more tools now.", true)
         }
         if talkOnly, ["open_app", "open_url", "click", "type", "key", "drag", "scroll", "move", "dictate"].contains(call.name) {
             Log.write("refused \(call.name): the user is only talking or asking a question")
@@ -776,7 +811,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         switch call.name {
         case "click":
             ensureTargetFocused()
-            guard let (p, label0) = target() else { return ("error: give element or x,y", false) }
+            guard var (p, label0) = target() else { return ("error: give element or x,y", false) }
+            let want = (a["target"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let byElement = num("element").flatMap { ax.lastElements[Int($0)] } != nil
+            if !byElement, !want.isEmpty, let snap = snapToElement(want, near: p) {
+                // Clicking by position: land on the centre of the control that carries the words it meant.
+                if hypot(snap.point.x - p.x, snap.point.y - p.y) > 2 { Log.write("   click snapped to element “\(snap.label)”") }
+                p = snap.point; label0 = snap.label
+            }
             var label = label0 ?? ax.labelAt(p)
             if label == nil, let img = capture.latestCGImage() {
                 // No accessibility label (web apps often have none): read the button's words off the screen,
@@ -784,6 +826,21 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 let px = CGPoint(x: (p.x - capture.displayBounds.minX) * capture.scale, y: (p.y - capture.displayBounds.minY) * capture.scale)
                 label = TextFinder.near(px, in: img, scale: capture.scale)
                 if let l = label { Log.write("   click label read from screen: \"\(l)\"") }
+            }
+            if !byElement, !want.isEmpty, TargetMatch.matches(target: want, label: label) == false {
+                // The spot shows other words than the ones it meant: find them on screen instead of misclicking.
+                switch locateText(want, near: p) {
+                case .near(let q, let text):
+                    Log.write("   click moved to the words “\(text.prefix(40))” (spot showed “\(label ?? "")”)")
+                    p = q; label = text
+                case .far(let q):
+                    let ip = capture.toImage(q)
+                    batchAbort = true
+                    Log.write("MISCLICK avoided: aimed at “\(want)” but the spot shows “\(label ?? "")”")
+                    return ("NOT clicked: that spot shows \"\(label ?? "")\", not \"\(want)\". \"\(want)\" is at \(Int(ip.x)),\(Int(ip.y)). Look again and click the right place (use the element id when it's listed).", false)
+                case .none:
+                    break   // an icon or unlabelled control: trust the position
+                }
             }
             if let why = clickForbidden(at: p, label: label) {
                 batchAbort = true
@@ -829,8 +886,25 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             act("Clicking \(label.map { "“\($0.prefix(30))”" } ?? "")")
             avoidHUD(p)
             overlay.ripple(at: p)
+            let before = capture.signature()
             Input.click(at: p, button: button, count: count, flags: flags, glide: glide)
             hud.setClickThrough(false)
+            var changeNote = ""
+            if let before {
+                // A new page, window, menu or pop-up: anything else queued in this turn was planned for the old
+                // screen, so stop here and look (this is what made it click blind after Send).
+                let t0 = CFAbsoluteTimeGetCurrent()
+                var changed = 0.0
+                while CFAbsoluteTimeGetCurrent() - t0 < 0.3 {
+                    usleep(50_000)
+                    if let now = capture.signature() { changed = max(changed, ScreenCapture.change(before, now)) }
+                    if changed > 0.1 { break }
+                }
+                if changed > 0.1 {
+                    batchAbort = true
+                    changeNote = ". The screen changed (new page, window or pop-up), so Glide stopped this turn here: look at the new screen before doing anything else"
+                }
+            }
             if expectedPID != 0, frontPID != expectedPID, frontPID != ProcessInfo.processInfo.processIdentifier {
                 // The click switched apps (Dock, another window...): stop and look before typing anywhere.
                 usleep(120_000)
@@ -839,7 +913,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 expectedName = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the app"
             }
             let ip = capture.toImage(p)
-            return ("clicked \(Int(ip.x)),\(Int(ip.y))\(label.map { " on \"\($0.prefix(40))\"" } ?? "")", false)
+            return ("clicked \(Int(ip.x)),\(Int(ip.y))\(label.map { " on \"\($0.prefix(40))\"" } ?? "")" + changeNote, false)
 
         case "move":
             guard let (p, _) = target() else { return ("error: give element or x,y", false) }
@@ -1277,6 +1351,8 @@ final class ActionRunner {
     private var results: [String: String] = [:]
     private(set) var finished = false
     private var hadError = false
+    /// A click, key, drag, scroll or submitted text ran this turn and nobody has looked at the result yet.
+    private var actedUnseen: String?
 
     init(agent: Agent) { self.agent = agent }
 
@@ -1290,11 +1366,44 @@ final class ActionRunner {
                 self.results[call.id] = "skipped: an earlier action in this turn failed, so it isn't done. Look and fix it."
                 return
             }
+            // Never report before seeing it: "sent 3 emails" while the Send click is still landing, or a second
+            // pop-up still waiting, is exactly what must not happen. The next look decides.
+            if let what = self.actedUnseen, call.name == "done" {
+                Log.write("   done held: \(what) hasn't been checked on screen yet")
+                self.results[call.id] = "NOT finished yet: you did \(what) this turn and haven't seen the result. Look at the new screenshot: did it really work? A pop-up, confirmation, error or second Send/OK button may still need you. Don't repeat an action that worked. Call `done` next turn only once you can SEE it's complete, and describe only what you saw."
+                return
+            }
+            if let what = self.actedUnseen, call.name == "say" {
+                Log.write("   say held until the result of \(what) is seen")
+                self.results[call.id] = "NOT said: you did \(what) this turn and haven't seen the result yet. Tell the user after you've looked, in words that match what the screen shows."
+                return
+            }
             let (r, fin) = self.agent.execute(call)
             self.results[call.id] = r
             let acting: Set<String> = ["open_app", "open_url", "click", "type", "key", "drag", "scroll", "move"]
-            if acting.contains(call.name), r.hasPrefix("error") || r.hasPrefix("NOT ") || r.hasPrefix("asked macOS") { self.hadError = true }
+            let failed = r.hasPrefix("error") || r.hasPrefix("NOT ") || r.hasPrefix("asked macOS") || r.hasPrefix("skipped")
+            if acting.contains(call.name), failed { self.hadError = true }
+            if !failed, ActionRunner.needsLook(call) { self.actedUnseen = self.actedUnseen ?? ActionRunner.describe(call) }
             if fin { self.finished = true }
+        }
+    }
+
+    /// Actions whose effect has to be seen before claiming success. open_app/open_url check themselves,
+    /// plain typing is read back from the field.
+    static func needsLook(_ c: ToolCall) -> Bool {
+        switch c.name {
+        case "click", "key", "drag", "scroll": return true
+        case "type": return (c.args["submit"] as? Bool) == true || ((c.args["text"] as? String) ?? "").hasSuffix("\\n")
+        default: return false
+        }
+    }
+
+    static func describe(_ c: ToolCall) -> String {
+        switch c.name {
+        case "click": return "a click"
+        case "key": return "a key press (\(c.args["keys"] as? String ?? ""))"
+        case "type": return "a submit"
+        default: return "a \(c.name)"
         }
     }
 
@@ -1596,5 +1705,36 @@ extension Agent {
     func noteTyped(_ text: String, replace: Bool) {
         let base = replace || !lastTyped.continuable() ? "" : lastTyped.text
         lastTyped = LastTyped(text: base + text, pid: frontPID, field: Dictation.focusedElement(), at: CFAbsoluteTimeGetCurrent())
+    }
+}
+
+// MARK: click precision
+extension Agent {
+    /// The listed control whose words match `want`, nearest to `p` (within ~140 pt). Runner queue.
+    func snapToElement(_ want: String, near p: CGPoint) -> (point: CGPoint, label: String)? {
+        let hits = ax.lastElements.values.filter { TargetMatch.matches(target: want, label: $0.label) == true
+            && $0.frame.width < 700 && $0.frame.height < 200 }
+        // Already inside a matching control: keep the exact spot.
+        if let inside = hits.first(where: { $0.frame.insetBy(dx: -3, dy: -3).contains(p) }) { return (p, inside.label) }
+        guard let best = hits.min(by: { hypot($0.frame.midX - p.x, $0.frame.midY - p.y) < hypot($1.frame.midX - p.x, $1.frame.midY - p.y) }),
+              hypot(best.frame.midX - p.x, best.frame.midY - p.y) < 140 else { return nil }
+        return (CGPoint(x: best.frame.midX, y: best.frame.midY), best.label)
+    }
+
+    enum TextSpot { case near(CGPoint, String), far(CGPoint), none }
+
+    /// Where the words `want` are on screen (on-device text recognition), relative to the spot the model chose.
+    func locateText(_ want: String, near p: CGPoint) -> TextSpot {
+        guard let img = capture.latestCGImage() else { return .none }
+        var hits = TextFinder.find(want, in: img)
+        if hits.isEmpty, let w = TargetMatch.words(want).max(by: { $0.count < $1.count }), w.count >= 4 {
+            hits = TextFinder.find(w, in: img)
+        }
+        func global(_ h: TextFinder.Hit) -> CGPoint {
+            CGPoint(x: capture.displayBounds.minX + h.box.midX / capture.scale, y: capture.displayBounds.minY + h.box.midY / capture.scale)
+        }
+        guard let best = hits.min(by: { hypot(global($0).x - p.x, global($0).y - p.y) < hypot(global($1).x - p.x, global($1).y - p.y) }) else { return .none }
+        let q = global(best)
+        return hypot(q.x - p.x, q.y - p.y) < 160 ? .near(q, best.text) : .far(q)
     }
 }

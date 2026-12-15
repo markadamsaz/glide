@@ -8,6 +8,8 @@ const now = () => performance.now();
 const S = {
   token: localStorage.getItem('glide.token') || '',
   speak: localStorage.getItem('glide.speak') !== '0',
+  voice: localStorage.getItem('glide.voice') === '1',   // keep voice on between launches
+  awaiting: null,   // asked something: hide the old reply until the new one arrives
   ws: null, connected: false, everConnected: false, attempt: 0, retryTimer: null, retryAt: 0,
   hud: {}, info: {}, items: [], font: 'Bradley Hand', cur: null, screenW: 1512,
   fw: 0, fh: 0, decoding: false, pendingFrame: null,
@@ -157,6 +159,7 @@ function openWS() {
   S.ws = ws;
   ws.onopen = () => {
     S.connected = true; S.everConnected = true; S.attempt = 0;
+    if (S.voice && !S.micOn) setTimeout(() => { if (S.voice && !S.micOn) micOn(true); }, 300);
     banner(null); showScreen(null); setDot();
     sendView();
     keepAwake();
@@ -234,7 +237,16 @@ function renderHUD(h) {
     heard.classList.remove('live');
     heard.textContent = h.heard || '';
   }
-  $('#reply').textContent = h.reply || '';
+  // Never show the last answer while you're talking or waiting on a new one: only a fresh reply appears.
+  if (S.awaiting) {
+    if (!h.reply) S.awaiting.cleared = true;
+    else if (S.awaiting.cleared || h.reply !== S.awaiting.old) S.awaiting = null;
+    // Finished with nothing to say (or stopped): stop waiting.
+    else if (!['thinking', 'acting', 'confirming'].includes(h.state) && now() - S.awaiting.at > 4000) S.awaiting = null;
+  }
+  if (S.awaiting && !['thinking', 'acting', 'confirming'].includes(h.state) && S.awaiting.cleared && now() - S.awaiting.at > 4000) S.awaiting = null;
+  $('#reply').textContent = S.rec || S.awaiting ? '' : (h.reply || '');
+  renderWait();
   updateTalk();
   $('#m-req').textContent = money(h.requestCost || 0);
   const busy = h.state === 'thinking' || h.state === 'acting' || h.state === 'confirming';
@@ -274,8 +286,14 @@ function setHint(t) {
   $('#mic-hint').textContent = t !== undefined ? t
     : S.micOn ? 'Just talk. Glide sends when you pause.' : 'Tap the cloud to talk, or type below';
 }
+function awaitReply() { S.awaiting = { old: (S.hud && S.hud.reply) || '', cleared: false, at: now() }; $('#reply').textContent = ''; renderWait(); updateTalk(); }
+function renderWait() {
+  const busy = ['thinking', 'acting'].includes(S.hud && S.hud.state);
+  $('#wait').hidden = !(S.awaiting && !S.rec && (busy || now() - S.awaiting.at < 8000));
+  $('#bars').hidden = !S.rec;
+}
 function updateTalk() {
-  const empty = !$('#heard').textContent && !$('#reply').textContent;
+  const empty = !$('#heard').textContent && !$('#reply').textContent && $('#wait').hidden && $('#bars').hidden;
   $('#talk').classList.toggle('empty', empty);
 }
 
@@ -287,7 +305,7 @@ function updatePill() {
   else if (['thinking', 'acting', 'confirming', 'paused', 'error'].includes(h)) {
     st = h; label = h === 'acting' && S.hud.activity ? S.hud.activity : LABELS[h];
   } else if (S.micOn) { st = 'listening'; label = 'Listening'; }
-  else { st = 'off'; label = 'Mic off'; }
+  else { st = 'off'; label = 'Tap to talk'; }
   const pill = $('#pill');
   pill.dataset.state = st;
   if ($('#pill-label').textContent !== label) $('#pill-label').textContent = label;
@@ -606,6 +624,8 @@ function beginUtterance() {
   A.pre.forEach(onPCM); A.pre = [];
   A.srText = ''; A.srFinal = ''; A.liveSent = '';
   $('#heard').textContent = ''; $('#heard').classList.add('live');
+  $('#reply').textContent = '';
+  renderWait(); updateTalk();
   startSR();
   setHint('');
   updatePill(); buzz();
@@ -623,21 +643,23 @@ function endUtterance(deliver) {
     A.flushing = false;
     if (deliver) {
       send({ t: 'audio_end', text: A.srText || A.srFinal });
+      awaitReply();
       setHint('Understanding…');
       setTimeout(() => { if ($('#mic-hint').textContent === 'Understanding…') setHint(); }, 8000);
     } else {
       send({ t: 'audio_cancel' });
       setHint();
+      if (S.hud) renderHUD(S.hud);   // nothing was sent: put back what was there
     }
     $('#heard').classList.remove('live');
-    updateTalk();
+    renderWait(); updateTalk();
   }, 80);
   updatePill();
 }
 
-async function micOn() {
+async function micOn(auto) {
   if (S.micOn) return;
-  if (!S.connected) { toast('Not connected to your Mac yet.'); return; }
+  if (!S.connected) { if (!auto) toast('Not connected to your Mac yet.'); return; }
   primeSpeech();
   S.micOn = true; A.floor = 0; A.pre = []; A.quietUntil = now() + 300;
   renderMic();
@@ -645,6 +667,8 @@ async function micOn() {
     await ensureAudio();
   } catch (err) {
     S.micOn = false; renderMic();
+    // Turned back on by itself at launch: iOS may want a tap first. The next tap anywhere turns it on.
+    if (auto) { setHint('Tap anywhere to turn your voice back on'); return; }
     if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) $('#mic-denied').hidden = false;
     else toast("Couldn't start the microphone.");
     return;
@@ -679,7 +703,17 @@ function renderMic() {
   setHint(); updatePill();
 }
 
-function toggleMic() { if (S.micOn) micOff(); else micOn(); }
+function toggleMic() {
+  S.voice = !S.micOn;
+  localStorage.setItem('glide.voice', S.voice ? '1' : '0');
+  if (S.micOn) micOff(); else micOn();
+}
+// Voice was on last time but iOS needed a tap: the first touch anywhere brings it back.
+document.addEventListener('pointerdown', (e) => {
+  if (!S.voice || S.micOn || !S.connected) return;
+  if (e.target.closest('#orb, #mic-btn, #pill, #stop, #menu, #menu-btn, input, button')) return;
+  micOn(true);
+}, true);
 
 function startSR() {
   if (!SR || A.srBroken) return;
@@ -712,6 +746,8 @@ function startSR() {
 
 $('#orb').addEventListener('click', toggleMic);
 $('#mic-btn').addEventListener('click', toggleMic);
+// The pill is a toggle too (its own stop button still stops Glide).
+$('#pill').addEventListener('click', (e) => { if (!e.target.closest('#stop')) { toggleMic(); buzz(); } });
 $('#orb').addEventListener('contextmenu', (e) => e.preventDefault());
 $('#mic-denied-ok').addEventListener('click', () => { $('#mic-denied').hidden = true; $('#text').focus(); });
 
@@ -741,7 +777,7 @@ $('#type-row').addEventListener('submit', (e) => {
   if (!send({ t: 'text', text: t })) { toast('Not connected to your Mac.'); return; }
   $('#text').value = ''; $('#send').disabled = true;
   $('#text').blur();
-  $('#heard').textContent = t; updateTalk();
+  $('#heard').textContent = t; awaitReply();
 });
 $('#text').addEventListener('input', () => { $('#send').disabled = !$('#text').value.trim(); });
 $('#send').disabled = true;
@@ -886,6 +922,7 @@ addEventListener('resize', sheetResized);
 // ---------------------------------------------------------------- one animation loop
 
 const orbCv = $('#orb-cv');
+const barEls = [...document.querySelectorAll('#bars i')];
 let orbLvl = 0;
 
 function frame(t) {
@@ -898,6 +935,15 @@ function frame(t) {
   const st = S.hud.state, busy = st === 'thinking' || st === 'acting';
   orbLvl += ((S.micOn ? A.level * (S.rec ? 1.4 : 0.8) : 0) - orbLvl) * 0.35;
   drawCloud(orbCv, secs, Math.min(1, orbLvl), busy, 0.6);
+  if (S.rec) {
+    // The sound bar follows your voice: taller as you speak louder, a gentle ripple across the bars.
+    const lv = Math.min(1, A.level * 1.6);
+    barEls.forEach((b, i) => {
+      const wave = 0.55 + 0.45 * Math.sin(secs * 9 + i * 0.9);
+      const shape = 1 - Math.abs(i - (barEls.length - 1) / 2) / barEls.length;
+      b.style.height = (5 + 28 * lv * wave * (0.5 + shape)).toFixed(1) + 'px';
+    });
+  } else if (S.awaiting) renderWait();
   renderInk(t);
   requestAnimationFrame(frame);
 }

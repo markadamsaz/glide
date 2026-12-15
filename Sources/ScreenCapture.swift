@@ -88,6 +88,36 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         return (d, Int(img.extent.width.rounded()), Int(img.extent.height.rounded()))
     }
 
+    /// A tiny brightness fingerprint of the newest frame (48×30 samples), to tell whether a click changed the page.
+    func signature() -> [UInt8]? {
+        lock.lock(); let pb = latest; lock.unlock()
+        guard let pb else { return nil }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), row = CVPixelBufferGetBytesPerRow(pb)
+        let cols = 48, rows = 30
+        var out = [UInt8](repeating: 0, count: cols * rows)
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        for j in 0..<rows {
+            let y = min(h - 1, (j * h + h / 2) / rows)
+            for i in 0..<cols {
+                let x = min(w - 1, (i * w + w / 2) / cols)
+                let o = y * row + x * 4   // BGRA
+                out[j * cols + i] = UInt8((Int(p[o]) + Int(p[o + 1]) * 2 + Int(p[o + 2])) / 4)
+            }
+        }
+        return out
+    }
+
+    /// Share of fingerprint samples that changed noticeably (0…1).
+    static func change(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return 1 }
+        var n = 0
+        for i in a.indices where abs(Int(a[i]) - Int(b[i])) > 24 { n += 1 }
+        return Double(n) / Double(a.count)
+    }
+
     /// Seconds since the screen last changed.
     var quietFor: Double {
         lock.lock(); defer { lock.unlock() }

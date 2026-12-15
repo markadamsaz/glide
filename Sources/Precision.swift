@@ -1,0 +1,60 @@
+import Foundation
+
+/// How the user answered a "Go ahead?" question, from their words (live or finished).
+enum ConfirmWords {
+    enum Answer: Equatable { case approve, decline, unclear }
+
+    private static let no = #"\b(no|nope|nah|don'?t|do not|cancel|stop|wait|hold on|hang on|not yet|never ?mind|negative)\b"#
+    private static let yes = #"\b(yes|yeah|yep|yup|ya|sure|ok|okay|o\.k\.|alright|all right|go ahead|go for it|do it|send it|send|save it|save|submit( it)?|post it|confirm(ed)?|approved?|please do|proceed|correct|that'?s right|sounds good|absolutely|definitely|perfect|yes please)\b"#
+
+    /// "Alright, go ahead", "um yes", "Yeah send it" approve; "no", "wait", "don't send it" decline (a no always wins).
+    /// Anything else is unclear: short filler keeps waiting, a real sentence is a new instruction.
+    static func classify(_ text: String) -> Answer {
+        let low = text.lowercased().replacingOccurrences(of: "’", with: "'")
+        // Only the start counts: "yes" buried in a long sentence about something else isn't an answer.
+        let head = low.split(whereSeparator: { $0.isWhitespace }).prefix(8).joined(separator: " ")
+        if head.range(of: no, options: .regularExpression) != nil { return .decline }
+        if head.range(of: yes, options: .regularExpression) != nil { return .approve }
+        return .unclear
+    }
+
+    /// Words that are only an answer to the question (so the finished transcript of an answer already
+    /// taken from live words isn't treated as a brand-new request).
+    static func isBareAnswer(_ text: String) -> Bool {
+        let words = text.split(whereSeparator: { $0.isWhitespace })
+        return words.count <= 6 && classify(text) != .unclear
+    }
+
+    /// Filler that is neither yes nor no ("um", "uh", "hmm"): keep waiting instead of declining.
+    static func isFiller(_ text: String) -> Bool {
+        let words = text.lowercased().split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init)
+        let filler: Set<String> = ["um", "uh", "uhh", "umm", "hmm", "hm", "er", "erm", "ah", "oh", "so", "like", "glide", "hey", "well"]
+        return words.isEmpty || (words.count <= 2 && words.allSatisfy { filler.contains($0) })
+    }
+}
+
+/// Does what the model said it is clicking match what is actually under the pointer?
+enum TargetMatch {
+    static func words(_ s: String) -> [String] {
+        let stop: Set<String> = ["the", "a", "an", "on", "in", "of", "to", "for", "and", "button", "link", "icon", "tab", "menu", "item", "field", "box", "this", "that", "small", "little", "blue", "top", "bottom", "left", "right", "first", "row", "checkbox", "option"]
+        return s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init).filter { $0.count >= 2 && !stop.contains($0) }
+    }
+
+    /// True when the target describes text that the label clearly contains (fuzzy: shared word or 4-letter stem).
+    /// Returns nil when there's nothing to compare (icon descriptions, empty label).
+    static func matches(target: String, label: String?) -> Bool? {
+        // An icon has no words to compare: trust the position (the readable text nearby is something else).
+        if target.lowercased().range(of: #"\b(icon|logo|symbol|arrow|chevron|avatar|image|picture|checkbox|toggle|switch|x button|close button)\b"#, options: .regularExpression) != nil { return nil }
+        let t = words(target)
+        guard !t.isEmpty, let label, !label.isEmpty else { return nil }
+        let l = words(label)
+        guard !l.isEmpty else { return nil }
+        let lj = l.joined(separator: " ")
+        for w in t {
+            if l.contains(w) { return true }
+            if w.count >= 4, lj.contains(String(w.prefix(4))) { return true }
+        }
+        return false
+    }
+}
