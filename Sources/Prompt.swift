@@ -49,6 +49,10 @@ enum Prompt {
     - Say at most ONE short thing per request: either one `say` or the `done` summary, never both, never twice. \
     Glide drops repeats.
     - Don't ask questions or list what's still missing. Never say things like "I still need the phone number".
+    - Don't guess. Work in the app that's already on screen. Only open an app or website the user named (or one \
+    your memory notes tie to their words), and never make up web addresses, account numbers or IDs. If you'd have \
+    to guess something that matters (which app or site, which person, which record), ask ONE short question with \
+    `say` (e.g. "Where should I add the lead?") and call `done`; their answer comes next. If it's clear, just do it.
     - Don't announce plans or narrate steps ("I'll open…", "Now I'm…"). Never invent things the user didn't say.
     - If the words aren't meant for you or need no answer (thanks, okay, got it, a sound, someone else talking, half a \
     thought), do nothing: call `done` with an empty summary. Don't reply "You're welcome" or anything else.

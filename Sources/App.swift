@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Carbon.HIToolbox
 import SwiftUI
 
@@ -19,6 +20,73 @@ final class HotKey {
         RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref)
     }
 }
+
+/// Glide's speaking voice: the Mac's own voice, or any OpenRouter speech model and voice, with prices.
+struct VoiceSection: View {
+    @ObservedObject var s = Settings.shared
+    @ObservedObject var cat = SpeechCatalog.shared
+    @State private var sampleStatus = ""
+
+    private var current: SpeechCatalog.Model? { cat.model(s.ttsModel) }
+
+    var body: some View {
+        Section("Glide's voice") {
+            Toggle("Speak replies out loud", isOn: $s.speakReplies)
+            Picker("Voice model", selection: $s.ttsModel) {
+                Text("Mac voice (free, on this Mac)").tag("apple")
+                if s.ttsModel != "apple" && current == nil { Text(s.ttsModel).tag(s.ttsModel) }
+                ForEach(cat.models) { m in
+                    Text("\(m.name)  ·  \(m.priceLabel)").tag(m.id)
+                }
+            }
+            .onChange(of: s.ttsModel) { _, id in
+                if let m = cat.model(id), !m.voices.contains(s.ttsVoice) { s.ttsVoice = m.voices.first ?? "" }
+            }
+            if s.ttsModel != "apple" {
+                if let m = current, !m.voices.isEmpty {
+                    Picker("Voice", selection: $s.ttsVoice) {
+                        if !m.voices.contains(s.ttsVoice) { Text(s.ttsVoice.isEmpty ? "Default" : s.ttsVoice).tag(s.ttsVoice) }
+                        ForEach(m.voices, id: \.self) { Text($0).tag($0) }
+                    }
+                } else {
+                    TextField("Voice (name or id; empty = model's default)", text: $s.ttsVoice)
+                }
+                if let m = current {
+                    Text(priceDetail(m)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                Button("Play sample") { sample() }
+                Button("Refresh list") { cat.refresh() }
+                Text(sampleStatus.isEmpty ? cat.status : sampleStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Text("Prices are OpenRouter's, estimated for short replies (about one sentence). Voice costs show under Usage. If a voice fails, Glide uses the Mac voice.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func priceDetail(_ m: SpeechCatalog.Model) -> String {
+        func usd(_ v: Double) -> String { v >= 0.01 ? String(format: "$%.2f", v) : String(format: "$%.4f", v) }
+        var parts: [String] = []
+        if m.prompt > 0 { parts.append("\(usd(m.prompt * 1_000_000)) per 1M input \(m.completion > 0 ? "tokens" : "characters")") }
+        if m.completion > 0 { parts.append("\(usd(m.completion * 1_000_000)) per 1M audio tokens") }
+        return (parts.isEmpty ? "Free" : parts.joined(separator: " + ")) + " · \(m.voices.count) voices"
+    }
+
+    private func sample() {
+        let text = "Hi, I'm Glide. Tell me what you need and I'll do it."
+        if s.ttsModel == "apple" {
+            let u = AVSpeechUtterance(string: text); u.rate = 0.55
+            SampleTTS.shared.speak(u); sampleStatus = "Mac voice"; return
+        }
+        sampleStatus = "Loading sample…"
+        CloudSpeaker.shared.speak(text, model: s.ttsModel, voice: s.ttsVoice, key: s.apiKey) { ok in
+            sampleStatus = ok ? "" : "That voice didn't work. Try another (see ~/Library/Logs/Glide.log)."
+        }
+    }
+}
+
+enum SampleTTS { static let shared = AVSpeechSynthesizer() }
 
 struct SettingsView: View {
     @ObservedObject var s = Settings.shared
@@ -57,8 +125,8 @@ struct SettingsView: View {
                     TextField("Whisper model", text: $s.whisperModel).font(.system(size: 12, design: .monospaced))
                 }
                 Text("Changes apply the next time you start Glide (⌃⌥Space twice).").font(.caption).foregroundStyle(.secondary)
-                Toggle("Speak replies out loud", isOn: $s.speakReplies)
             }
+            VoiceSection()
             Section("Drawing on your screen") {
                 Picker("Handwriting", selection: $s.drawFont) {
                     ForEach(Hand.fonts + ["System"], id: \.self) { f in

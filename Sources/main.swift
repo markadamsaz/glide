@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 
 let args = CommandLine.arguments
 
@@ -18,6 +19,20 @@ if let i = args.firstIndex(of: "--ocr-test"), i + 3 < args.count, // --ocr-test 
    let img = CGImageSourceCreateImageAtIndex(src, 0, nil), let x = Double(args[i + 2]), let y = Double(args[i + 3]) {
     print("label at point: \(TextFinder.near(CGPoint(x: x, y: y), in: img, scale: 2) ?? "nil")")
     exit(0)
+}
+if let i = args.firstIndex(of: "--tts-test"), i + 2 < args.count { // --tts-test model voice [text]: fetch + play one reply
+    let text = i + 3 < args.count ? args[i + 3] : "Yep, I hear you."
+    let sem = DispatchSemaphore(value: 0)
+    Task {
+        do {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let d = try await CloudSpeaker.fetch(text: text, model: args[i + 1], voice: args[i + 2], key: Settings.shared.apiKey)
+            print("tts ok: \(d.count / 1024) KB in \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)) ms, format \(UserDefaults.standard.string(forKey: "ttsFormat.\(args[i + 1])") ?? "?")")
+            let p = try AVAudioPlayer(data: d); p.volume = 0.0; print("playable: \(p.duration > 0) (\(String(format: "%.1f", p.duration)) s)")
+        } catch { print("tts failed: \(error.localizedDescription)") }
+        sem.signal()
+    }
+    sem.wait(); exit(0)
 }
 if args.contains("--logic-test") {
     exit(LogicTest.run() ? 0 : 1)

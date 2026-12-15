@@ -42,6 +42,9 @@ final class Settings: ObservableObject {
     @Published var model: String { didSet { d.set(model, forKey: "model") } }
     @Published var speed: SpeedMode { didSet { d.set(speed.rawValue, forKey: "speed") } }
     @Published var speakReplies: Bool { didSet { d.set(speakReplies, forKey: "speakReplies") } }
+    /// Glide's speaking voice: "apple" (the Mac's own, free) or an OpenRouter speech model id.
+    @Published var ttsModel: String { didSet { d.set(ttsModel, forKey: "ttsModel") } }
+    @Published var ttsVoice: String { didSet { d.set(ttsVoice, forKey: "ttsVoice") } }
     @Published var voiceEnabled: Bool { didSet { d.set(voiceEnabled, forKey: "voiceEnabled") } }
     /// 0.25 (slow, easy to follow) ... 2.0 (fast). Scales cursor glide time inversely.
     @Published var mouseSpeed: Double { didSet { d.set(mouseSpeed, forKey: "mouseSpeed") } }
@@ -61,6 +64,8 @@ final class Settings: ObservableObject {
         speed = SpeedMode(rawValue: d.string(forKey: "speed") ?? "") ?? .standard
         speakReplies = d.object(forKey: "speakReplies") as? Bool ?? false
         voiceEnabled = d.object(forKey: "voiceEnabled") as? Bool ?? true
+        ttsModel = d.string(forKey: "ttsModel") ?? "apple"
+        ttsVoice = d.string(forKey: "ttsVoice") ?? ""
         mouseSpeed = d.object(forKey: "mouseSpeed") as? Double ?? 1.0
         apiKey = Self.loadKey()
         speechEngine = d.string(forKey: "speechEngine") ?? "whisper"

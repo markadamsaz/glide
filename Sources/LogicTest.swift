@@ -46,6 +46,25 @@ enum LogicTest {
         let d3 = Dictation(anchor: "tell him", pid: 0, field: nil, typed: "")
         check(d3.content(of: "Tell them I'm running late") == nil, "missing anchor -> nil (model fixes it)")
 
+        // Only open what the user named (or what the request obviously means).
+        let opens: [(String, String, Bool)] = [
+            ("add the lead tyler from santan brewing.", "https://app.hubspot.com/contacts/8500647/objects/0-1/views/all/list", false),
+            ("add the lead tyler from santan brewing.", "Google Chrome", false),
+            ("open hubspot and add a lead", "https://app.hubspot.com/contacts", true),
+            ("search for pizza near me", "https://www.google.com/search?q=pizza+near+me", true),
+            ("directions to tucson", "maps://?daddr=Tucson", true),
+            ("play some jazz", "Music", true),
+            ("schedule a meeting with dan tomorrow", "Calendar", true),
+            ("text garrett that i'm late", "Messages", true),
+            ("turn on dark mode", "x-apple.systempreferences:com.apple.Appearance-Settings.extension", true),
+            ("go to youtube", "https://youtube.com", true),
+            ("add a note that the trap is full", "https://notion.so", false),
+        ]
+        for (ask, target, want) in opens {
+            let ok = Agent.namedIn(ask, target) || Agent.genericOK(ask, target)
+            check(ok == want, "open \"\(target.prefix(50))\" for \"\(ask)\" = \(want)")
+        }
+
         print(fails == 0 ? "ALL PASS" : "\(fails) FAILED")
         return fails == 0
     }

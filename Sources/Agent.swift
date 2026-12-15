@@ -54,6 +54,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         get { flagLock.lock(); defer { flagLock.unlock() }; return _talkOnly }
         set { flagLock.lock(); _talkOnly = newValue; flagLock.unlock() }
     }
+    // The user's recent finished requests, newest last, for the "only open what they named" rule (flagLock).
+    private var _recentAsks: [(text: String, at: CFAbsoluteTime)] = []
+    var recentAsks: [String] {
+        flagLock.lock(); defer { flagLock.unlock() }
+        let now = CFAbsoluteTimeGetCurrent()
+        return _recentAsks.filter { now - $0.at < 300 }.map(\.text)
+    }
+    func noteAsk(_ t: String) { flagLock.lock(); _recentAsks.append((t, CFAbsoluteTimeGetCurrent())); if _recentAsks.count > 6 { _recentAsks.removeFirst() }; flagLock.unlock() }
     // Live dictation (runner queue), plus a flag the main thread can read (flagLock).
     var dictation: Dictation?
     var lastTyped = LastTyped()
@@ -240,7 +248,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         interrupt = true
         streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
         inbox = []; livePending = nil; liveDelivered = nil; finalAfterLive = false
-        tts.stopSpeaking(at: .immediate)
+        tts.stopSpeaking(at: .immediate); CloudSpeaker.shared.stop()
         m.set { $0.state = .listening; $0.reply = "Stopped"; $0.activity = "" }
     }
 
@@ -251,7 +259,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
         resolveConfirm(false)
         voice?.stop()
-        tts.stopSpeaking(at: .immediate)
+        tts.stopSpeaking(at: .immediate); CloudSpeaker.shared.stop()
         monitor.stop()
         overlay.hide()
         hud.hide()
@@ -327,6 +335,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         if spoken, dictating, finishDictation(t) { return }
         commitAllowance = min(3, commitAllowance + Guardrails.commitRequests(in: t))
         let intent = Intent.of(t)
+        noteAsk(t)
         talkOnly = intent != .task
         if intent != .task { Log.write("intent: \(intent) (answer only, no screen actions)") }
         saidSinceUser = []; repeatSigs = []
@@ -1242,11 +1251,18 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
     private func speak(_ text: String) {
         guard settings.speakReplies, !text.isEmpty else { return }
+        let model = settings.ttsModel, voiceName = settings.ttsVoice, key = settings.apiKey
         DispatchQueue.main.async {
-            self.voice?.muted = true
-            let u = AVSpeechUtterance(string: text)
-            u.rate = 0.55
-            self.tts.speak(u)
+            self.voice?.muted = true   // don't hear itself
+            let apple = {
+                let u = AVSpeechUtterance(string: text)
+                u.rate = 0.55
+                self.tts.speak(u)
+            }
+            guard model != "apple", !model.isEmpty, !key.isEmpty else { apple(); return }
+            CloudSpeaker.shared.speak(text, model: model, voice: voiceName, key: key) { ok in
+                if ok { self.voice?.muted = false } else { apple() }
+            }
         }
     }
 
@@ -1407,10 +1423,43 @@ extension Agent {
 extension Agent {
     /// While the user is still talking, only open things they have actually named (no guessing from 2 words or memory).
     func notNamedYet(_ target: String) -> String? {
-        guard stepIsPartial, let heard = liveDelivered?.lowercased() else { return nil }
-        if Self.namedIn(heard, target) { return nil }
-        Log.write("refused mid-sentence: open \(target) (not named yet)")
-        return "NOT opened: the user hasn't named \"\(target)\" yet and is still talking. Wait for more words."
+        if stepIsPartial, let heard = liveDelivered?.lowercased() {
+            if Self.namedIn(heard, target) { return nil }
+            Log.write("refused mid-sentence: open \(target) (not named yet)")
+            return "NOT opened: the user hasn't named \"\(target)\" yet and is still talking. Wait for more words."
+        }
+        // Finished words: only open an app or site the user asked for (now or in the last few minutes), or one a
+        // memory note ties to their words. Anything else is a guess (it once invented a HubSpot link).
+        let asks = recentAsks.map { $0.lowercased() }
+        if asks.isEmpty || asks.contains(where: { Self.namedIn($0, target) || Self.genericOK($0, target) }) { return nil }
+        let askWords = Set(asks.flatMap { $0.components(separatedBy: CharacterSet.letters.inverted) }.filter { $0.count >= 4 })
+        for note in Memory.shared.notes.map({ $0.text.lowercased() }) where Self.namedIn(note, target) {
+            let nw = Set(note.components(separatedBy: CharacterSet.letters.inverted).filter { $0.count >= 4 })
+            if !nw.intersection(askWords).isEmpty { return nil }
+        }
+        Log.write("GUARD refused open \(target): the user never named it")
+        return "NOT opened: the user never mentioned \"\(target)\". Don't guess apps, websites or addresses. Do it in what's already on screen; if that isn't possible or you're unsure where they mean, ask ONE short question with `say` (e.g. \"Where should I add the lead?\") and call `done`. They'll answer."
+    }
+
+    /// Opening something generic the request clearly calls for: a web search, a map, a new email, a settings pane.
+    static func genericOK(_ ask: String, _ target: String) -> Bool {
+        let t = target.lowercased()
+        func has(_ p: String) -> Bool { ask.range(of: p, options: .regularExpression) != nil }
+        if t.range(of: #"^(https?://)?(www\.)?(google|bing|duckduckgo)\.com/search|^(https?://)?(www\.)?google\.com/?$"#, options: .regularExpression) != nil {
+            return has(#"\b(search|look up|lookup|google|find|what|who|when|where|how|why|weather|news|price|score)\b"#)
+        }
+        if t.hasPrefix("maps:") || t.contains("maps.apple") || t.contains("google.com/maps") { return has(#"\b(map|maps|directions?|route|drive|navigate|how far|where is|near me|nearby)\b"#) }
+        if t.hasPrefix("mailto:") { return has(#"\b(email|e-mail|mail)\b"#) }
+        if t.contains("systempreferences") || t.contains("settings") { return has(#"\b(setting|settings|wi-?fi|bluetooth|display|sound|battery|volume|brightness|network|wallpaper|dark mode|notifications?)\b"#) }
+        // Built-in apps a request obviously means even without naming them.
+        let apps: [(String, String)] = [("music", #"\b(play|song|music|album|playlist|artist)\b"#), ("calendar", #"\b(meeting|event|schedule|appointment|calendar)\b"#),
+            ("messages", #"\b(text|message|imessage)\b"#), ("mail", #"\b(email|e-mail|mail|inbox)\b"#), ("notes", #"\b(note|notes|jot)\b"#),
+            ("reminders", #"\b(remind|reminder|to-?do)\b"#), ("calculator", #"\b(calculate|calculator|times|plus|minus|divided|percent|tip)\b"#),
+            ("weather", #"\bweather|forecast|temperature\b"#), ("facetime", #"\b(facetime|video call)\b"#), ("contacts", #"\b(contact|phone number)\b"#),
+            ("photos", #"\b(photo|photos|picture|pictures)\b"#), ("finder", #"\b(file|files|folder|finder)\b"#), ("textedit", #"\b(document|write|type up)\b"#)]
+        if let a = apps.first(where: { $0.0 == t.replacingOccurrences(of: ".app", with: "") }) { return has(a.1) }
+        if t.hasPrefix("~") || t.hasPrefix("/") || t.hasPrefix("file:") { return has(#"\b(folder|file|downloads?|desktop|documents?|finder)\b"#) }
+        return false
     }
 
     static func namedIn(_ heard: String, _ target: String) -> Bool {

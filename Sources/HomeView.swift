@@ -264,7 +264,7 @@ struct UsagePane: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PaneHeader(title: "Usage", subtitle: "What Glide has cost you. AI = the model working your screen; Voice = Whisper speech-to-text.")
+                PaneHeader(title: "Usage", subtitle: "What Glide has cost you. AI = the model working your screen; Voice = Whisper listening plus spoken replies.")
 
                 HStack(spacing: 10) {
                     stat("Today", sp.last(1))
