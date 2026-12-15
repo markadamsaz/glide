@@ -12,7 +12,7 @@ const S = {
   hud: {}, info: {}, items: [], font: 'Bradley Hand', cur: null, screenW: 1512,
   fw: 0, fh: 0, decoding: false, pendingFrame: null,
   stats: { bytes: 0, frames: 0, lat: [], rtt: 0, fps: 0, kbps: 0, lastAt: now() },
-  rec: false, tapStop: false, downAt: 0, lastReply: null, lastHeardAt: 0, localHeard: '',
+  rec: false, micOn: false, lastReply: null, lastHeardAt: 0, localHeard: '',
   screen: null, wakeLock: null,
 };
 
@@ -166,7 +166,8 @@ function openWS() {
     if (S.ws !== ws) return;
     S.ws = null;
     if (S.connected) { S.connected = false; setDot(); }
-    if (S.rec) stopRec(false);
+    if (S.rec) endUtterance(false);
+    micOff();
     fail('unreachable'); // the ping in connect() works out which screen is right
   };
 }
@@ -191,7 +192,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     if (!S.ws && S.token) { S.attempt = 0; connect(); }
     keepAwake();
-  } else if (S.rec) { stopRec(false); }
+  } else { if (S.rec) endUtterance(false); micOff(); }
 });
 window.addEventListener('online', () => { S.attempt = 0; connect(); });
 window.addEventListener('offline', () => fail('offline'));
@@ -215,9 +216,8 @@ function onText(raw) {
     case 'notice': toast(m.text, 3500); break;
     case 'transcribing': setHint('Understanding…'); break;
     case 'heard':
-      setHint('');
-      $('#mic').classList.remove('busy');
-      if (m.empty) toast("Didn't catch that. Try again.");
+      setHint();
+      if (m.empty && !S.micOn) toast("Didn't catch that. Try again.");
       break;
   }
 }
@@ -227,19 +227,19 @@ const LABELS = { idle: 'Ready', listening: 'Listening', thinking: 'Thinking', ac
 function renderHUD(h) {
   const first = S.lastReply === null;
   S.hud = h;
-  const pill = $('#pill');
-  if (pill.dataset.state !== h.state) { pill.dataset.state = h.state; $('#pill-label').textContent = LABELS[h.state] || h.label; }
-  $('#activity').textContent = h.activity || '';
+  updatePill();
+  $('#activity').textContent = h.state === 'acting' ? '' : (h.activity || '');
   if (!S.rec) {
     const heard = $('#heard');
     heard.classList.remove('live');
     heard.textContent = h.heard || '';
   }
   $('#reply').textContent = h.reply || '';
-  $('#cost').textContent = h.requestCost > 0 ? money(h.requestCost) + ' this request' : '';
+  updateTalk();
   $('#m-req').textContent = money(h.requestCost || 0);
   const busy = h.state === 'thinking' || h.state === 'acting' || h.state === 'confirming';
   $('#stop').classList.toggle('live', busy);
+  if (S.micOn && !S.rec) setHint(busy ? '' : undefined);
   const c = $('#confirm');
   if (h.confirm) { $('#confirm-text').textContent = h.confirm; if (c.hidden) { c.hidden = false; buzz(); } }
   else c.hidden = true;
@@ -270,7 +270,28 @@ function renderInfo(i) {
 
 function money(v) { return v >= 0.1 ? '$' + v.toFixed(2) : v > 0 ? '$' + v.toFixed(3) : '$0'; }
 function buzz() { if (navigator.vibrate) navigator.vibrate(18); }
-function setHint(t) { $('#mic-hint').textContent = t || 'Hold to talk, or tap to start and tap again to send'; }
+function setHint(t) {
+  $('#mic-hint').textContent = t !== undefined ? t
+    : S.micOn ? 'Just talk. Glide sends when you pause.' : 'Tap the cloud to talk, or type below';
+}
+function updateTalk() {
+  const empty = !$('#heard').textContent && !$('#reply').textContent;
+  $('#talk').classList.toggle('empty', empty);
+}
+
+// The pill under the cloud: what the phone's mic is doing, unless Glide itself is busy.
+function updatePill() {
+  const h = S.hud.state;
+  let st, label;
+  if (S.rec) { st = 'hearing'; label = 'Listening…'; }
+  else if (['thinking', 'acting', 'confirming', 'paused', 'error'].includes(h)) {
+    st = h; label = h === 'acting' && S.hud.activity ? S.hud.activity : LABELS[h];
+  } else if (S.micOn) { st = 'listening'; label = 'Listening'; }
+  else { st = 'off'; label = 'Mic off'; }
+  const pill = $('#pill');
+  pill.dataset.state = st;
+  if ($('#pill-label').textContent !== label) $('#pill-label').textContent = label;
+}
 
 // ---------------------------------------------------------------- video
 
@@ -319,12 +340,11 @@ function layout() {
   if (!S.fw) return;
   const r = stage.getBoundingClientRect();
   const landscape = innerWidth > innerHeight && innerHeight < 600;
-  const top = landscape ? 0 : parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--st')) || 0;
-  const head = landscape ? 0 : top + 46;
-  const availH = r.height - head - (landscape ? 0 : 6);
+  const head = landscape ? 0 : $('#top').getBoundingClientRect().bottom - r.top + 8;
+  const availH = r.height - head - (landscape ? 0 : 4);
   const s = Math.min(r.width / S.fw, availH / S.fh);
   // Portrait: pin the screen right under the header so a growing sheet never covers it. Landscape: centred.
-  fit = { s, w: S.fw * s, h: S.fh * s, ox: (r.width - S.fw * s) / 2, oy: landscape ? (availH - S.fh * s) / 2 : head + 4 };
+  fit = { s, w: S.fw * s, h: S.fh * s, ox: (r.width - S.fw * s) / 2, oy: landscape ? (availH - S.fh * s) / 2 : head };
   viewport.style.width = fit.w + 'px';
   viewport.style.height = fit.h + 'px';
   clampZ(); applyZ();
@@ -532,56 +552,134 @@ async function ensureAudio() {
     A.src = A.ctx.createMediaStreamSource(A.stream);
     A.node = new AudioWorkletNode(A.ctx, 'glide-pcm');
     A.node.port.onmessage = (e) => {
-      if (e.data instanceof ArrayBuffer) {
-        if (!S.rec && !A.flushing) return;
-        const out = new Uint8Array(e.data.byteLength + 1);
-        out[0] = 2; out.set(new Uint8Array(e.data), 1);
-        if (S.ws && S.ws.readyState === 1) S.ws.send(out.buffer);
-      } else if (e.data && typeof e.data.level === 'number') {
+      if (e.data instanceof ArrayBuffer) onPCM(e.data);
+      else if (e.data && typeof e.data.level === 'number') {
         A.level = A.level * 0.6 + Math.min(1, e.data.level * 6) * 0.4;
+        vadTick();
       }
     };
     A.src.connect(A.node);
   }
-  clearTimeout(A.idleTimer);
 }
 
-function releaseMicSoon() {
-  clearTimeout(A.idleTimer);
-  A.idleTimer = setTimeout(() => {
-    if (S.rec || !A.stream) return;
-    A.stream.getTracks().forEach((t) => t.stop());
-    try { A.src.disconnect(); } catch (_) { /* ignore */ }
-    A.stream = null; A.src = null; A.node = null;
-  }, 30000);
+// Hands-free: the mic stays on until you turn it off. Each time you speak and then pause,
+// that sentence goes to Glide (same Whisper path as before), like the Mac's always-on mic.
+const PREROLL = 5;            // 100 ms chunks kept from just before you start talking
+A.pre = []; A.floor = 0; A.loudSince = 0; A.lastLoud = 0; A.uttStart = 0; A.loudMs = 0; A.lastTick = 0; A.quietUntil = 0;
+
+function onPCM(buf) {
+  if (S.rec || A.flushing) {
+    const out = new Uint8Array(buf.byteLength + 1);
+    out[0] = 2; out.set(new Uint8Array(buf), 1);
+    if (S.ws && S.ws.readyState === 1) S.ws.send(out.buffer);
+  } else if (S.micOn) {
+    A.pre.push(buf); if (A.pre.length > PREROLL) A.pre.shift();
+  }
 }
 
-async function startRec() {
-  if (!S.connected) { toast('Not connected to your Mac yet.'); return; }
-  if (S.info.locked || S.info.screensaver) { toast('Your Mac is locked: unlock it to continue.'); return; }
-  primeSpeech();
+// Called ~60 times a second with the smoothed loudness. Finds where a sentence starts and ends.
+function vadTick() {
+  if (!S.micOn) return;
+  const t = now(), lvl = A.level, dt = A.lastTick ? Math.min(100, t - A.lastTick) : 16;
+  A.lastTick = t;
+  if (!S.rec) A.floor = !A.floor ? lvl : lvl < A.floor ? A.floor * 0.9 + lvl * 0.1 : A.floor * 0.997 + lvl * 0.003;
+  const thr = Math.max(0.09, A.floor * 2.2 + 0.05);
+  const speaking = ('speechSynthesis' in window && speechSynthesis.speaking);
+  if (speaking) A.quietUntil = t + 400;   // don't hear Glide's own voice
+  if (!S.rec) {
+    if (t > A.quietUntil && lvl > thr) {
+      if (!A.loudSince) A.loudSince = t;
+      if (t - A.loudSince > 120) beginUtterance();
+    } else A.loudSince = 0;
+  } else {
+    if (lvl > thr * 0.8) { A.lastLoud = t; A.loudMs += dt; }
+    const long = t - A.uttStart > 45000;
+    if (t - A.lastLoud > 1100 || long) endUtterance(true);
+  }
+}
+
+function beginUtterance() {
+  if (!S.connected || S.info.locked || S.info.screensaver) return;
+  S.rec = true; A.uttStart = now(); A.lastLoud = A.uttStart; A.loudMs = 120; A.loudSince = 0;
   speechSynthesis.cancel();
-  S.rec = true;
-  $('#mic').classList.add('rec');
-  setHint('Listening… tap again to send');
+  send({ t: 'audio_start' });
+  A.pre.forEach(onPCM); A.pre = [];
+  A.srText = ''; A.srFinal = ''; A.liveSent = '';
+  $('#heard').textContent = ''; $('#heard').classList.add('live');
+  startSR();
+  setHint('');
+  updatePill(); buzz();
+}
+
+function endUtterance(deliver) {
+  if (!S.rec) return;
+  S.rec = false;
+  const r = A.sr; A.sr = null;
+  if (r) { try { r.stop(); } catch (_) { /* ignore */ } }
+  // A cough or a door: too little sound and no words, so nothing is sent.
+  if (deliver && A.loudMs < 350 && !A.srText) deliver = false;
+  if (A.node) { A.flushing = true; A.node.port.postMessage('flush'); }
+  setTimeout(() => {
+    A.flushing = false;
+    if (deliver) {
+      send({ t: 'audio_end', text: A.srText || A.srFinal });
+      setHint('Understanding…');
+      setTimeout(() => { if ($('#mic-hint').textContent === 'Understanding…') setHint(); }, 8000);
+    } else {
+      send({ t: 'audio_cancel' });
+      setHint();
+    }
+    $('#heard').classList.remove('live');
+    updateTalk();
+  }, 80);
+  updatePill();
+}
+
+async function micOn() {
+  if (S.micOn) return;
+  if (!S.connected) { toast('Not connected to your Mac yet.'); return; }
+  primeSpeech();
+  S.micOn = true; A.floor = 0; A.pre = []; A.quietUntil = now() + 300;
+  renderMic();
   try {
     await ensureAudio();
   } catch (err) {
-    S.rec = false; $('#mic').classList.remove('rec'); setHint('');
+    S.micOn = false; renderMic();
     if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) $('#mic-denied').hidden = false;
     else toast("Couldn't start the microphone.");
     return;
   }
-  if (!S.rec) return; // released before the mic was ready
-  A.node.port.postMessage('start');
-  send({ t: 'audio_start' });
-  A.srText = ''; A.srFinal = ''; A.liveSent = '';
-  S.localHeard = '';
-  $('#heard').textContent = ''; $('#heard').classList.add('live');
-  startSR();
-  clearTimeout(A.maxTimer);
-  A.maxTimer = setTimeout(() => S.rec && stopRec(true), 55000);
+  if (!S.micOn) { releaseMic(); return; }   // turned off again while it was starting
+  buzz();
 }
+
+function micOff() {
+  if (!S.micOn) return;
+  if (S.rec) endUtterance(A.loudMs > 500);
+  S.micOn = false;
+  renderMic();
+  setTimeout(releaseMic, 150);   // after the last chunk is flushed; the iPhone's mic light goes off
+}
+
+function releaseMic() {
+  if (S.micOn || !A.stream) return;
+  A.stream.getTracks().forEach((t) => t.stop());
+  try { A.src.disconnect(); } catch (_) { /* ignore */ }
+  A.stream = null; A.src = null; A.node = null;
+}
+
+function renderMic() {
+  const on = S.micOn;
+  const label = on ? 'Turn the microphone off' : 'Turn the microphone on';
+  ['#orb', '#mic-btn'].forEach((q) => {
+    const el = $(q);
+    el.classList.toggle('on', on); el.setAttribute('aria-pressed', on ? 'true' : 'false'); el.setAttribute('aria-label', label);
+  });
+  $('#orb').classList.toggle('off', !on);
+  setHint(); updatePill();
+}
+
+function toggleMic() { if (S.micOn) micOff(); else micOn(); }
 
 function startSR() {
   if (!SR || A.srBroken) return;
@@ -589,13 +687,15 @@ function startSR() {
     const r = new SR();
     r.continuous = true; r.interimResults = true; r.lang = navigator.language || 'en-US';
     r.onresult = (e) => {
+      if (A.sr !== r) return;
       let fin = '', all = '';
       for (let i = 0; i < e.results.length; i++) {
         all += e.results[i][0].transcript;
         if (e.results[i].isFinal) fin += e.results[i][0].transcript;
       }
       A.srText = all.trim(); A.srFinal = fin.trim();
-      $('#heard').textContent = A.srText;
+      if (A.srText) A.lastLoud = Math.max(A.lastLoud, now() - 300);   // still getting words: keep the sentence open
+      $('#heard').textContent = A.srText; updateTalk();
       // Live words so Glide can start before you finish (about one update every 400 ms).
       const t = now();
       if (A.srText && A.srText !== A.liveSent && t - A.liveAt > 400) {
@@ -610,68 +710,10 @@ function startSR() {
   } catch (_) { A.srBroken = true; }
 }
 
-function stopRec(deliver = true) {
-  if (!S.rec) return;
-  S.rec = false;
-  clearTimeout(A.maxTimer);
-  $('#mic').classList.remove('rec');
-  const r = A.sr; A.sr = null;
-  if (r) { try { r.stop(); } catch (_) { /* ignore */ } }
-  if (A.node) { A.flushing = true; A.node.port.postMessage('flush'); }
-  setTimeout(() => {
-    A.flushing = false;
-    if (deliver) {
-      send({ t: 'audio_end', text: A.srText || A.srFinal });
-      $('#mic').classList.add('busy');
-      setHint('Understanding…');
-      setTimeout(() => { $('#mic').classList.remove('busy'); }, 8000);
-    } else {
-      send({ t: 'audio_cancel' });
-      setHint('');
-    }
-    $('#heard').classList.remove('live');
-  }, 80);
-  releaseMicSoon();
-}
-
-const mic = $('#mic');
-mic.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  if (S.rec) { S.tapStop = true; return; }
-  S.downAt = now();
-  startRec();
-});
-mic.addEventListener('pointerup', () => {
-  if (S.tapStop) { S.tapStop = false; stopRec(true); return; }
-  if (S.rec && now() - S.downAt > 450) stopRec(true);   // held: release sends. A quick tap keeps listening.
-});
-mic.addEventListener('pointercancel', () => { if (S.rec && now() - S.downAt > 450) stopRec(true); });
-mic.addEventListener('contextmenu', (e) => e.preventDefault());
+$('#orb').addEventListener('click', toggleMic);
+$('#mic-btn').addEventListener('click', toggleMic);
+$('#orb').addEventListener('contextmenu', (e) => e.preventDefault());
 $('#mic-denied-ok').addEventListener('click', () => { $('#mic-denied').hidden = true; $('#text').focus(); });
-
-// Waveform ring around the mic while listening.
-const ring = $('#ring'), rctx = ring.getContext('2d');
-const ringHist = new Array(64).fill(0);
-let ringOn = 0;
-function renderRing(t) {
-  const target = S.rec ? 1 : 0;
-  ringOn += (target - ringOn) * 0.15;
-  rctx.clearRect(0, 0, 300, 300);
-  if (ringOn < 0.01) return;
-  ringHist.push(S.rec ? A.level : 0); ringHist.shift();
-  const n = 64, cx = 150, cy = 150, r0 = 86;
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2 - Math.PI / 2 + t / 4000;
-    const lv = ringHist[(i * 7) % n] * 0.6 + A.level * 0.4;
-    const len = (5 + lv * 44 + 3 * Math.sin(t / 300 + i)) * ringOn;
-    rctx.strokeStyle = `rgba(133,204,255,${0.35 + lv * 0.6})`;
-    rctx.lineWidth = 4; rctx.lineCap = 'round';
-    rctx.beginPath();
-    rctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-    rctx.lineTo(cx + Math.cos(a) * (r0 + len), cy + Math.sin(a) * (r0 + len));
-    rctx.stroke();
-  }
-}
 
 // Spoken replies.
 let primed = false;
@@ -699,13 +741,12 @@ $('#type-row').addEventListener('submit', (e) => {
   if (!send({ t: 'text', text: t })) { toast('Not connected to your Mac.'); return; }
   $('#text').value = ''; $('#send').disabled = true;
   $('#text').blur();
-  $('#heard').textContent = t;
+  $('#heard').textContent = t; updateTalk();
 });
 $('#text').addEventListener('input', () => { $('#send').disabled = !$('#text').value.trim(); });
 $('#send').disabled = true;
-$('#kbd-btn').addEventListener('click', () => { $('#text').focus(); });
 $('#stop').addEventListener('click', () => {
-  if (S.rec) stopRec(false);
+  if (S.rec) endUtterance(false);
   speechSynthesis.cancel();
   send({ t: 'stop' });
   buzz();
@@ -758,14 +799,15 @@ setInterval(() => {
 
 // ---------------------------------------------------------------- the cloud (same 7-lobe blob as the Mac's HUD)
 
-function drawCloud(cv, t, lvl, busy) {
+// Same as Blob.draw in HUD.swift: milky white body, cyan-blue inside, violet hotspot, white rim, navy pointer.
+function drawCloud(cv, t, lvl, busy, fill = 0.6) {
   const g = cv.getContext('2d'), W = cv.width, H = cv.height;
   g.clearRect(0, 0, W, H);
-  const cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 * 0.72;
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 * fill;
   const speed = busy ? 2.2 : 1, depth = 0.03 + lvl * 0.25 + (busy ? 0.06 : 0), wob = 0.006 + lvl * 0.025 + (busy ? 0.008 : 0);
   const rot = t * (busy ? 0.5 : 0.12);
   const flower = (scale) => {
-    const p = new Path2D(), n = 160;
+    const p = new Path2D(), n = 168;
     for (let i = 0; i <= n; i++) {
       const a = i / n * Math.PI * 2;
       let lobe = 0;
@@ -784,20 +826,67 @@ function drawCloud(cv, t, lvl, busy) {
     return p;
   };
   const body = flower(1);
+
+  // Soft glow behind: sky blue, with violet underneath; both swell with your voice.
   g.save();
-  g.shadowColor = 'rgba(140,217,255,0.7)'; g.shadowBlur = R * 0.35;
+  g.fillStyle = '#edf7ff';
+  g.shadowColor = `rgba(110,100,255,${0.18 + lvl * 0.3 + (busy ? 0.12 : 0)})`; g.shadowBlur = R * (0.5 + lvl * 0.5); g.shadowOffsetY = R * 0.12;
+  g.fill(body);
+  g.shadowColor = `rgba(140,217,255,${0.45 + lvl * 0.45})`; g.shadowBlur = R * (0.28 + lvl * 0.5); g.shadowOffsetY = 0;
+  g.fill(flower(1.02));
+  g.restore();
+
   g.fillStyle = '#edf7ff'; g.fill(body);
-  g.restore();
   g.save(); g.clip(body);
-  const grad = g.createRadialGradient(cx, cy + R * 0.12, 0, cx, cy, R * 1.05);
+  const grad = g.createRadialGradient(cx, cy, 0, cx, cy, R * 1.0);
   grad.addColorStop(0, '#2e8cf7'); grad.addColorStop(0.3, '#40b3fa'); grad.addColorStop(0.6, '#5cd9fa');
-  grad.addColorStop(0.82, 'rgba(158,235,255,0.8)'); grad.addColorStop(1, 'rgba(237,247,255,0)');
+  grad.addColorStop(0.82, 'rgba(158,235,255,0.75)'); grad.addColorStop(1, 'rgba(237,247,255,0)');
   g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  // Violet-blue hotspot under the pointer.
+  g.save();
+  g.translate(cx + R * 0.08, cy + R * 0.42); g.scale(1, 0.8);
+  const hr = R * (0.26 + lvl * 0.08) * 1.7;
+  const hg = g.createRadialGradient(0, 0, 0, 0, 0, hr);
+  const ha = 0.75 + lvl * 0.25;
+  hg.addColorStop(0, `rgba(84,92,242,${ha})`); hg.addColorStop(0.5, `rgba(84,92,242,${ha * 0.55})`); hg.addColorStop(1, 'rgba(84,92,242,0)');
+  g.fillStyle = hg; g.fillRect(-hr, -hr, hr * 2, hr * 2);
   g.restore();
-  g.strokeStyle = 'rgba(120,150,200,0.55)'; g.lineWidth = Math.max(1, W / 220); g.stroke(body);
+  // Inner white rim.
+  g.shadowColor = '#fff'; g.shadowBlur = R * 0.1;
+  g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = R * 0.12; g.stroke(body);
+  g.restore();
+  g.strokeStyle = 'rgba(107,133,179,0.7)'; g.lineWidth = Math.max(1, R * 0.012); g.stroke(body);
+
+  // Rounded arrowhead pointer (tip up-left), navy, nudged by your voice.
+  const bob = Math.sin(t * (busy ? 4.5 : 1.8)) * R * (0.008 + lvl * 0.025);
+  const P = (x, y) => [cx + R * x * 1.2, cy + R * y * 1.2 + bob];
+  const A_ = P(-0.34, -0.36), B = P(0.40, -0.06), D = P(0.15, 0.11), C = P(-0.04, 0.41);
+  const tri = new Path2D();
+  tri.moveTo((C[0] + A_[0]) / 2, (C[1] + A_[1]) / 2);
+  tri.arcTo(A_[0], A_[1], B[0], B[1], R * 0.13);
+  tri.arcTo(B[0], B[1], D[0], D[1], R * 0.09);
+  tri.arcTo(D[0], D[1], C[0], C[1], R * 0.06);
+  tri.arcTo(C[0], C[1], A_[0], A_[1], R * 0.09);
+  tri.closePath();
+  const p0 = P(0, -0.34), p1 = P(0, 0.41);
+  const lg = g.createLinearGradient(p0[0], p0[1], p1[0], p1[1]);
+  lg.addColorStop(0, 'rgb(8,92,120)'); lg.addColorStop(1, 'rgb(5,13,92)');
+  g.fillStyle = lg; g.fill(tri);
 }
 
+// The glass panel's height decides where the screen sits.
+function sheetResized() {
+  const top = $('#sheet').getBoundingClientRect().top;
+  document.documentElement.style.setProperty('--sheet-h', Math.max(0, innerHeight - top) + 'px');
+  layout();
+}
+new ResizeObserver(sheetResized).observe($('#sheet'));
+addEventListener('resize', sheetResized);
+
 // ---------------------------------------------------------------- one animation loop
+
+const orbCv = $('#orb-cv');
+let orbLvl = 0;
 
 function frame(t) {
   const secs = t / 1000;
@@ -806,8 +895,10 @@ function frame(t) {
     const busy = S.screen === 'connecting';
     drawCloud(cv, secs, cv.classList.contains('sleepy') ? 0 : 0.05 + 0.05 * Math.sin(secs * 2), busy);
   });
+  const st = S.hud.state, busy = st === 'thinking' || st === 'acting';
+  orbLvl += ((S.micOn ? A.level * (S.rec ? 1.4 : 0.8) : 0) - orbLvl) * 0.35;
+  drawCloud(orbCv, secs, Math.min(1, orbLvl), busy, 0.6);
   renderInk(t);
-  renderRing(t);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -830,4 +921,4 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   }
 })();
 
-window.__glide = { S, showScreen, toast, renderHUD, renderInfo, layout };
+window.__glide = { S, A, showScreen, toast, renderHUD, renderInfo, layout, renderMic, updatePill, updateTalk };
