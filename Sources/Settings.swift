@@ -27,15 +27,17 @@ final class Settings: ObservableObject {
     static let shared = Settings()
     private let d = UserDefaults.standard
 
-    static let modelPresets: [(id: String, note: String)] = [
-        ("google/gemini-3-flash-preview", "Default: sees well, fast, cheap (under 1¢ a task)"),
-        ("anthropic/claude-sonnet-5.5", "Smartest at recovering, ~3× the price"),
-        ("anthropic/claude-haiku-5.5", "Cheapest Claude, but guesses and gives up more"),
-        ("openai/gpt-6.1-terra", "Same model Skydive runs on (~10x the price)"),
-        ("google/gemini-4-hydrogen", "Very fast"),
-        ("openai/gpt-6.3-astra", "Smartest, slow, expensive"),
-        ("qwen/qwen4-35b-a3b", "Cheapest"),
+    struct ModelChoice: Identifiable { let id, name, note, speed, cost: String; var badge: String? = nil }
+    /// From Glide's own benchmark (real screens + live tasks, Dec 2026). Cost is per typical 2–4 step task.
+    static let modelChoices: [ModelChoice] = [
+        .init(id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash", note: "Sees the screen very well and recovers from mistakes. Finished every live test.", speed: "Fast", cost: "~0.5–1¢", badge: "Recommended"),
+        .init(id: "anthropic/claude-sonnet-5.5", name: "Claude Sonnet 5.5", note: "The smartest when things go wrong. Fewest steps.", speed: "Fastest", cost: "~1–4¢", badge: "Smartest"),
+        .init(id: "anthropic/claude-haiku-5.5", name: "Claude Haiku 5.5", note: "Great for simple requests. Guesses and gives up more on tricky ones.", speed: "Fast", cost: "~0.1¢", badge: "Cheapest"),
+        .init(id: "google/gemini-3.8-flash", name: "Gemini 3.8 Flash", note: "Very accurate, but sometimes slow.", speed: "Medium", cost: "~1–2¢"),
+        .init(id: "openai/gpt-6.1-terra", name: "GPT-6.1 Terra", note: "The model Skydive uses. Slower inside Glide.", speed: "Slow", cost: "~1¢"),
+        .init(id: "deepseek/deepseek-v4.1-flash", name: "DeepSeek v4.1 Flash", note: "Extremely cheap, but got lost on some tasks.", speed: "Medium", cost: "~0.05¢"),
     ]
+    static let modelPresets: [(id: String, note: String)] = modelChoices.map { ($0.id, $0.note) }
 
     @Published var model: String { didSet { d.set(model, forKey: "model") } }
     @Published var speed: SpeedMode { didSet { d.set(speed.rawValue, forKey: "speed") } }

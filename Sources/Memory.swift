@@ -12,6 +12,7 @@ final class Memory: ObservableObject {
         var id: Int
         var text: String
         var updated: Date
+        var byUser: Bool? = nil   // true = you typed it in the Glide window; nil/false = Glide learned it
     }
 
     @Published private(set) var notes: [Note] = []
@@ -27,17 +28,18 @@ final class Memory: ObservableObject {
     }
 
     /// Adds a note, or rewrites note `replaces`. Returns a short result for the model.
-    func remember(_ raw: String, replaces: Int? = nil) -> String {
+    func remember(_ raw: String, replaces: Int? = nil, byUser: Bool = false) -> String {
         let text = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxChars))
         guard !text.isEmpty else { return "error: empty note" }
         lock.lock(); defer { lock.unlock() }
         var n = notes
         if let r = replaces, let i = n.firstIndex(where: { $0.id == r }) {
             n[i].text = text; n[i].updated = Date()
+            if byUser { n[i].byUser = true }
         } else if let i = n.firstIndex(where: { $0.text.lowercased() == text.lowercased() }) {
             n[i].updated = Date()
         } else {
-            n.append(Note(id: (n.map(\.id).max() ?? 0) + 1, text: text, updated: Date()))
+            n.append(Note(id: (n.map(\.id).max() ?? 0) + 1, text: text, updated: Date(), byUser: byUser ? true : nil))
             // Full: drop the note that has gone longest without being written or refreshed.
             while n.count > Self.maxNotes, let old = n.min(by: { $0.updated < $1.updated }) { n.removeAll { $0.id == old.id } }
         }

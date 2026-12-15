@@ -1,0 +1,243 @@
+import SwiftUI
+
+/// The window you get when you click the Glide app: pick the model, teach Glide things, browse its memory.
+struct HomeView: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case model = "Model", memory = "Memory", settings = "Settings"
+        var id: String { rawValue }
+        var icon: String { self == .model ? "cpu" : self == .memory ? "brain.head.profile" : "gearshape" }
+    }
+    @State var tab: Tab = .model
+    let client: OpenRouterClient
+    @StateObject private var preview = HUDModel()
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Blob(model: preview, fixedLevel: 0.08, fixedState: .listening).frame(width: 34, height: 34)
+                    Text("Glide").font(.system(size: 20, weight: .semibold))
+                }
+                .padding(.bottom, 18).padding(.leading, 4)
+                ForEach(Tab.allCases) { t in
+                    Button { tab = t } label: {
+                        Label(t.rawValue, systemImage: t.icon)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 7).padding(.horizontal, 10)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(tab == t ? GlideColor.blue.opacity(0.14) : .clear))
+                            .foregroundStyle(tab == t ? GlideColor.blue : .primary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+                Text("⌃⌥Space start/stop\nEsc Esc stop\nMove the mouse to take over")
+                    .font(.caption2).foregroundStyle(.secondary).padding(.leading, 6)
+            }
+            .padding(16)
+            .frame(width: 190)
+            .background(Color(nsColor: .underPageBackgroundColor).opacity(0.5))
+            Divider()
+            Group {
+                switch tab {
+                case .model: ModelPane()
+                case .memory: MemoryPane()
+                case .settings: SettingsView(client: client)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 780, height: 600)
+    }
+}
+
+private struct PaneHeader: View {
+    let title, subtitle: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 22, weight: .semibold))
+            Text(subtitle).font(.callout).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ModelPane: View {
+    @ObservedObject var s = Settings.shared
+    @State private var custom = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                PaneHeader(title: "Model", subtitle: "The AI that looks at your screen and decides what to do. Switch any time: it applies to your next request.")
+                ForEach(Settings.modelChoices) { c in
+                    let on = s.model == c.id
+                    Button { s.model = c.id } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: on ? "largecircle.fill.circle" : "circle")
+                                .font(.system(size: 18)).foregroundStyle(on ? GlideColor.blue : .secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text(c.name).font(.system(size: 14, weight: .semibold))
+                                    if let b = c.badge {
+                                        Text(b).font(.system(size: 10, weight: .semibold))
+                                            .padding(.horizontal, 7).padding(.vertical, 2)
+                                            .background(Capsule().fill(GlideColor.blue.opacity(0.14)))
+                                            .foregroundStyle(GlideColor.blue)
+                                    }
+                                }
+                                Text(c.note).font(.system(size: 12)).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 3) {
+                                Text(c.cost).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                                Text("per task").font(.system(size: 10)).foregroundStyle(.secondary)
+                                Text(c.speed).font(.system(size: 10)).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(on ? GlideColor.blue : Color.primary.opacity(0.08), lineWidth: on ? 2 : 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Other OpenRouter model").font(.system(size: 12, weight: .medium))
+                    HStack {
+                        TextField("e.g. anthropic/claude-opus-5.5", text: $custom)
+                            .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced))
+                            .onSubmit(useCustom)
+                        Button("Use", action: useCustom).disabled(custom.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    Text(Settings.modelChoices.contains { $0.id == s.model } ? "Any model that takes images and supports tools works." : "Using: \(s.model)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.top, 4)
+            }
+            .padding(24)
+        }
+    }
+
+    private func useCustom() {
+        let t = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        s.model = t; custom = ""
+    }
+}
+
+struct MemoryPane: View {
+    @ObservedObject var memory = Memory.shared
+    @State private var draft = ""
+    @State private var search = ""
+    @State private var editing: Int?
+    @State private var editText = ""
+    @State private var confirmClear = false
+    @State private var flash: String?
+
+    private var shown: [Memory.Note] {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        return memory.notes.sorted { $0.updated > $1.updated }.filter { q.isEmpty || $0.text.lowercased().contains(q) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            PaneHeader(title: "Memory", subtitle: "Short notes Glide keeps about you, so it knows what you mean. It adds its own as it learns; you can teach it too.")
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Teach Glide something").font(.system(size: 13, weight: .semibold))
+                HStack(alignment: .top) {
+                    TextField("e.g. “Hyrum” means Hyrum Hurst  •  I use Chrome, not Safari  •  “the CRM” is Adaptive AI", text: $draft, axis: .vertical)
+                        .lineLimit(1...3).textFieldStyle(.roundedBorder)
+                        .onSubmit(add)
+                    Button("Remember", action: add).keyboardShortcut(.return, modifiers: .command)
+                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                HStack {
+                    Text("\(draft.count)/\(Memory.maxChars) characters").font(.caption2).foregroundStyle(draft.count > Memory.maxChars ? .red : .secondary)
+                    if let flash { Text(flash).font(.caption2).foregroundStyle(GlideColor.blue) }
+                }
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 12).fill(GlideColor.blue.opacity(0.07)))
+
+            HStack {
+                Text("Library").font(.system(size: 13, weight: .semibold))
+                Text("\(memory.notes.count) of \(Memory.maxNotes)").font(.caption).foregroundStyle(.secondary)
+                ProgressView(value: Double(memory.notes.count), total: Double(Memory.maxNotes)).frame(width: 80)
+                Spacer()
+                TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 170)
+            }
+
+            if memory.notes.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "brain.head.profile").font(.system(size: 30)).foregroundStyle(.tertiary)
+                    Text("Nothing yet").font(.headline)
+                    Text("Glide saves a note when you correct it or explain what you mean.\nOr teach it something above.")
+                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(shown) { n in row(n) }
+                        if shown.isEmpty { Text("No notes match “\(search)”.").font(.caption).foregroundStyle(.secondary).padding() }
+                    }
+                }
+                HStack {
+                    Text("When full, the note unused for longest is dropped. Notes stay on this Mac.").font(.caption2).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Forget everything", role: .destructive) { confirmClear = true }
+                        .confirmationDialog("Forget all \(memory.notes.count) notes?", isPresented: $confirmClear) {
+                            Button("Forget everything", role: .destructive) { memory.clear() }
+                        } message: { Text("Glide will start learning about you from scratch. This can't be undone.") }
+                }
+            }
+        }
+        .padding(24)
+    }
+
+    @ViewBuilder private func row(_ n: Memory.Note) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: n.byUser == true ? "person.fill" : "sparkles")
+                .font(.system(size: 11)).foregroundStyle(n.byUser == true ? GlideColor.blue : .purple)
+                .frame(width: 16).padding(.top, 2)
+                .help(n.byUser == true ? "You taught this" : "Glide learned this")
+            if editing == n.id {
+                TextField("", text: $editText, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...4)
+                    .onSubmit { save(n) }
+                Button("Save") { save(n) }
+                Button("Cancel") { editing = nil }
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(n.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Text("\(n.byUser == true ? "You taught this" : "Glide learned this") · \(n.updated.formatted(.relative(presentation: .named)))")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { editing = n.id; editText = n.text } label: { Image(systemName: "pencil") }
+                    .buttonStyle(.borderless).help("Edit")
+                Button { _ = memory.forget(n.id) } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless).foregroundStyle(.secondary).help("Forget this")
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.07)))
+    }
+
+    private func add() {
+        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        _ = memory.remember(t, byUser: true)
+        draft = ""
+        flash = "Saved. Glide will use it from your next request."
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { flash = nil }
+    }
+
+    private func save(_ n: Memory.Note) {
+        _ = memory.remember(editText, replaces: n.id, byUser: true)
+        editing = nil
+    }
+}

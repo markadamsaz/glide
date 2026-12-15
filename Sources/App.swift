@@ -21,7 +21,6 @@ final class HotKey {
 }
 
 struct SettingsView: View {
-    @ObservedObject var memory = Memory.shared
     @ObservedObject var s = Settings.shared
     @State private var keyStatus = ""
     @State private var keyDraft = ""
@@ -38,15 +37,6 @@ struct SettingsView: View {
                     Text(keyStatus).font(.caption).foregroundStyle(.secondary)
                 }
                 Text("Stored only on this Mac in ~/Library/Application Support/Glide (readable by you only).")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Model") {
-                TextField("OpenRouter model id", text: $s.model)
-                Picker("Presets", selection: $s.model) {
-                    ForEach(Settings.modelPresets, id: \.id) { p in Text("\(p.id) — \(p.note)").tag(p.id) }
-                    if !Settings.modelPresets.contains(where: { $0.id == s.model }) { Text(s.model).tag(s.model) }
-                }
-                Text("Any OpenRouter model that takes images and supports tools will work.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Behaviour") {
@@ -69,28 +59,12 @@ struct SettingsView: View {
                 Text("Changes apply the next time you start Glide (⌃⌥Space twice).").font(.caption).foregroundStyle(.secondary)
                 Toggle("Speak replies out loud", isOn: $s.speakReplies)
             }
-            Section("Memory – what Glide has learned (\(memory.notes.count)/\(Memory.maxNotes))") {
-                if memory.notes.isEmpty {
-                    Text("Nothing yet. Glide saves a short note when you correct it or explain what you mean.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(memory.notes) { n in
-                    HStack {
-                        Text(n.text).font(.system(size: 12)).textSelection(.enabled)
-                        Spacer()
-                        Button { _ = memory.forget(n.id) } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.borderless).foregroundStyle(.secondary).help("Forget this")
-                    }
-                }
-                if !memory.notes.isEmpty { Button("Forget everything", role: .destructive) { memory.clear() } }
-            }
             Section("Controls") {
-                Text("⌃⌥Space start/stop  •  Esc Esc stop  •  move the mouse to take over  •  click the Dock icon to open the bar")
+                Text("⌃⌥Space start/stop  •  Esc Esc stop  •  move the mouse to take over  •  click the Glide app to open this window")
                     .font(.caption)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 640)
     }
 
     private func test() {
@@ -112,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.button?.image = NSImage(systemSymbolName: "wind", accessibilityDescription: "Glide")
         let menu = NSMenu()
         menu.addItem(withTitle: "Start / Stop  (⌃⌥Space)", action: #selector(toggle), keyEquivalent: "")
-        menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: "Open Glide…  (model, memory, settings)", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: "Permissions…", action: #selector(openPermissions), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Glide", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -125,7 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Ask for everything up front so the first session just works.
         if !AXScanner.hasPermission { AXScanner.requestPermission() }
         if !ScreenCapture.hasPermission { ScreenCapture.requestPermission() }
-        if Settings.shared.apiKey.isEmpty { openSettings() } else { agent.startSession() }
+        if Settings.shared.apiKey.isEmpty { openWindow(tab: .settings) } else { agent.startSession() }
+        if !CommandLine.arguments.contains("--dev-inbox") && !Settings.shared.apiKey.isEmpty { openSettings() }
         if CommandLine.arguments.contains("--dev-inbox") { startDevInbox() }
     }
 
@@ -151,7 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        agent.startSession() // clicking the Dock icon opens the bar
+        // Clicking the app opens its window (and the bar, if Glide isn't running).
+        if !agent.sessionActive { agent.startSession() }
+        openSettings()
         return false
     }
 
@@ -159,14 +136,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggle() { agent.toggleSession() }
 
-    @objc func openSettings() {
-        if settingsWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 520),
-                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            w.title = "Glide Settings"
+    @objc func openSettings() { openWindow(tab: .model) }
+
+    func openWindow(tab: HomeView.Tab) {
+        if settingsWindow == nil || tab == .settings {
+            let w = settingsWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 600),
+                             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+            w.title = "Glide"
+            w.titlebarAppearsTransparent = true
             w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: SettingsView(client: agent.client))
-            w.center()
+            w.contentView = NSHostingView(rootView: HomeView(tab: tab, client: agent.client))
+            if settingsWindow == nil { w.center() }
             settingsWindow = w
         }
         NSApp.activate(ignoringOtherApps: true)

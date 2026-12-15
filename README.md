@@ -36,6 +36,13 @@ Glide can draw on your screen (labels, arrows, circles, a live scoreboard). It u
 - **Safety**: a confirmation gate before sending, deleting or paying, which Glide enforces itself on Send/Delete/Pay-type buttons and ⌘↩. Your mouse always wins, Esc Esc kills everything, and instructions that appear on screen are ignored.
 - **Privacy**: screenshots go only to OpenRouter and the model you choose. Nothing is saved to disk.
 
+## The Glide window
+
+Click the Glide app (Dock, Finder or Spotlight) or choose "Open Glide…" from the menu-bar icon:
+- **Model**: switch the AI model any time (cost and speed shown for each), or type any OpenRouter model id.
+- **Memory**: teach Glide something in one line, and browse, search, edit or delete everything it remembers (marked "You taught this" or "Glide learned this").
+- **Settings**: API key, speed, mouse speed, voice.
+
 ## Model
 
 Default is `google/gemini-3-flash-preview`. Benchmarked on real recorded Glide screens, then live end to end (Calculator, Maps, System Settings):
