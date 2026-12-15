@@ -40,9 +40,9 @@ Glide can draw on your screen (labels, arrows, circles, a live scoreboard). Ask 
 
 Pick any model in Settings: any OpenRouter model id that takes images and supports tools.
 
-- `openai/gpt-6.1-terra` (default): the model OpenAI says Skydive is built on.
-- `google/gemini-4-hydrogen`: very fast and cheap.
-- `anthropic/claude-haiku-5.5`: fast, strong at computer use.
+- `anthropic/claude-haiku-5.5` (default): cheapest reliable option, about $0.001 per step, built for computer and browser use.
+- `openai/gpt-6.1-terra`: the model OpenAI says Skydive is built on. Costs about 10× more; use it when Haiku struggles.
+- `google/gemini-4-hydrogen`: very fast.
 
 The bar shows each step's response time in ms and the session cost so far.
 

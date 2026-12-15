@@ -28,9 +28,9 @@ final class Settings: ObservableObject {
     private let d = UserDefaults.standard
 
     static let modelPresets: [(id: String, note: String)] = [
-        ("openai/gpt-6.1-terra", "Same model Skydive runs on"),
-        ("google/gemini-4-hydrogen", "Very fast, cheap"),
-        ("anthropic/claude-haiku-5.5", "Fast, strong at computer use"),
+        ("anthropic/claude-haiku-5.5", "Default: cheap, fast, strong at computer use"),
+        ("openai/gpt-6.1-terra", "Same model Skydive runs on (~10x the price)"),
+        ("google/gemini-4-hydrogen", "Very fast"),
         ("openai/gpt-6.3-astra", "Smartest, slow, expensive"),
         ("qwen/qwen4-35b-a3b", "Cheapest"),
     ]
@@ -44,7 +44,7 @@ final class Settings: ObservableObject {
     @Published var apiKey: String { didSet { Self.saveKey(apiKey) } }
 
     private init() {
-        model = d.string(forKey: "model") ?? "openai/gpt-6.1-terra"
+        model = d.string(forKey: "model") ?? "anthropic/claude-haiku-5.5"
         speed = SpeedMode(rawValue: d.string(forKey: "speed") ?? "") ?? .standard
         speakReplies = d.object(forKey: "speakReplies") as? Bool ?? false
         voiceEnabled = d.object(forKey: "voiceEnabled") as? Bool ?? true
