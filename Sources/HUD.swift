@@ -130,8 +130,8 @@ struct StatusPill: View {
         TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
             let md = mode(ctx.date)
             content(md)
-                .padding(.leading, md == .status ? 11 : 13)
-                .padding(.trailing, 4)
+                .padding(.leading, md == .status ? 11 : 8)
+                .padding(.trailing, md == .status ? 4 : 8)   // expanded: equal sides, so text sits dead centre
                 .padding(.vertical, md == .status ? 4 : 8)
                 .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(glass ? 0.78 : 0.92)))
                 .background(glass ? AnyView(GlassBlur().clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous)))
@@ -157,22 +157,23 @@ struct StatusPill: View {
                 stop
             }
         case .reply:
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Color.clear.frame(width: 17, height: 17)   // balances the stop button so the text is truly centred
                 Text(m.reply).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.black.opacity(0.85))
-                    .lineLimit(5).multilineTextAlignment(.leading)
-                    .frame(maxWidth: 280, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(5).multilineTextAlignment(.center)
+                    .frame(maxWidth: 280, alignment: .center).fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity)
                 stop
             }
         case .confirm:
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .center, spacing: 9) {
+                HStack(alignment: .center, spacing: 6) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(GlideColor.blue)
                     Text(m.confirmText ?? "").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.black.opacity(0.85))
-                        .frame(maxWidth: 250, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 250).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
-                    Spacer()
                     Button { m.onConfirm?(false) } label: {
                         Text("Cancel").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.black.opacity(0.8))
                             .padding(.horizontal, 12).padding(.vertical, 5)
@@ -186,12 +187,14 @@ struct StatusPill: View {
                     }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
                 }
             }
-            .padding(.trailing, 6)
+            .padding(.trailing, 9)
             .frame(width: 290)
         case .typing:
             HStack(spacing: 8) {
+                Color.clear.frame(width: 17, height: 17)
                 TextField(m.micOn ? "Type, or just speak…" : "What should Glide do?", text: $m.input)
                     .textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(Color.black.opacity(0.85))
+                    .multilineTextAlignment(.center)
                     .frame(width: 250)
                     .focused($focused)
                     .onAppear { DispatchQueue.main.async { focused = true } }
