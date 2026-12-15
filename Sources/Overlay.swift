@@ -34,7 +34,7 @@ final class OverlayController {
         window.ignoresMouseEvents = true
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)))
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        window.sharingType = .none
+        window.sharingType = .readOnly // shows in your screen recordings; Glide's own capture excludes its windows
         view = OverlayView(frame: NSRect(origin: .zero, size: screen.frame.size))
         window.contentView = view
     }
@@ -60,12 +60,33 @@ final class OverlayController {
     }
 
     func ripple(at p: CGPoint) { DispatchQueue.main.async { self.view.addRipple(p) } }
+
+    /// A soft blue glow that follows the mouse while Glide is moving it, so you can see who's driving.
+    func glow(for seconds: Double) {
+        DispatchQueue.main.async {
+            self.window.orderFrontRegardless()
+            self.view.showHalo(until: CFAbsoluteTimeGetCurrent() + seconds)
+        }
+    }
 }
 
 final class OverlayView: NSView {
     var drawings: [Drawing] = []
     private var ripples: [(p: CGPoint, t0: CFAbsoluteTime)] = []
     private var timer: Timer?
+    private var haloUntil: CFAbsoluteTime = 0
+    private var haloTimer: Timer?
+
+    func showHalo(until t: CFAbsoluteTime) {
+        haloUntil = max(haloUntil, t)
+        guard haloTimer == nil else { return }
+        haloTimer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if CFAbsoluteTimeGetCurrent() > self.haloUntil + 0.5 { self.haloTimer?.invalidate(); self.haloTimer = nil }
+            self.needsDisplay = true
+        }
+        RunLoop.main.add(haloTimer!, forMode: .common)
+    }
 
     override var isFlipped: Bool { true } // top-left origin matches global coordinates on the main screen
 
@@ -86,6 +107,21 @@ final class OverlayView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         for d in drawings { render(d) }
         let now = CFAbsoluteTimeGetCurrent()
+        if haloTimer != nil {
+            let fade = CGFloat(max(0, min(1, 1 - (now - haloUntil) / 0.5)))
+            let m = NSEvent.mouseLocation
+            let c = CGPoint(x: m.x - (window?.frame.minX ?? 0), y: bounds.height - (m.y - (window?.frame.minY ?? 0)))
+            let pulse = 1 + 0.08 * CGFloat(sin(now * 9))
+            for (r, a) in [(26.0, 0.10), (17.0, 0.16), (10.0, 0.22)] as [(CGFloat, CGFloat)] {
+                let rr = r * pulse
+                GlideColor.ns.withAlphaComponent(a * fade).setFill()
+                NSBezierPath(ovalIn: NSRect(x: c.x - rr, y: c.y - rr, width: rr * 2, height: rr * 2)).fill()
+            }
+            GlideColor.ns.withAlphaComponent(0.75 * fade).setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 13 * pulse, y: c.y - 13 * pulse, width: 26 * pulse, height: 26 * pulse))
+            ring.lineWidth = 2
+            ring.stroke()
+        }
         for r in ripples {
             let k = CGFloat((now - r.t0) / 0.45)
             let rad = 8 + 26 * k

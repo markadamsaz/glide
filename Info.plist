@@ -14,6 +14,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Glide listens so you can tell it what to do.</string>
+    <key>NSContactsUsageDescription</key><string>Glide looks up the right spelling of names you say (on this Mac only).</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Glide turns your speech into instructions, on this Mac.</string>
     <key>NSScreenCaptureUsageDescription</key><string>Glide looks at your screen so it can operate apps for you.</string>
     <key>NSAppleEventsUsageDescription</key><string>Glide opens apps you ask for.</string>

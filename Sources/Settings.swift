@@ -28,7 +28,8 @@ final class Settings: ObservableObject {
     private let d = UserDefaults.standard
 
     static let modelPresets: [(id: String, note: String)] = [
-        ("anthropic/claude-haiku-5.5", "Default: cheap, fast, strong at computer use"),
+        ("anthropic/claude-sonnet-5.5", "Default: smart and fast (about 1–4¢ a task)"),
+        ("anthropic/claude-haiku-5.5", "Cheapest Claude, but gives up and guesses more"),
         ("openai/gpt-6.1-terra", "Same model Skydive runs on (~10x the price)"),
         ("google/gemini-4-hydrogen", "Very fast"),
         ("openai/gpt-6.3-astra", "Smartest, slow, expensive"),
@@ -49,7 +50,7 @@ final class Settings: ObservableObject {
     @Published var actWhileTalking: Bool { didSet { d.set(actWhileTalking, forKey: "actWhileTalking") } }
 
     private init() {
-        model = d.string(forKey: "model") ?? "anthropic/claude-haiku-5.5"
+        model = d.string(forKey: "model") ?? "anthropic/claude-sonnet-5.5"
         speed = SpeedMode(rawValue: d.string(forKey: "speed") ?? "") ?? .standard
         speakReplies = d.object(forKey: "speakReplies") as? Bool ?? false
         voiceEnabled = d.object(forKey: "voiceEnabled") as? Bool ?? true

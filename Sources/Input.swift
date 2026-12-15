@@ -15,14 +15,35 @@ enum Input {
     static var cursor: CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
     /// Glides the visible cursor to `to` so you can follow what is happening.
+    /// Multiplies how fast the cursor glides (Settings ▸ mouse speed).
+    static var glideSpeed = 1.0
+    /// Called when Glide starts moving the mouse, with how long the move takes (for the on-screen halo).
+    static var onGlide: ((Double) -> Void)?
+
+    /// A visible but quick glide: longer moves take a little longer, like a person's hand.
+    static func autoDuration(from a: CGPoint, to b: CGPoint) -> Double {
+        let d = hypot(b.x - a.x, b.y - a.y)
+        if d < 3 { return 0 }
+        return min(0.5, 0.16 + Double(d) / 2600) / max(0.5, glideSpeed.squareRoot())
+    }
+
+    /// duration < 0 means "pick one from the distance".
     static func move(to p: CGPoint, duration: Double, dragging button: CGMouseButton? = nil) {
         let from = cursor
+        let duration = duration < 0 ? autoDuration(from: from, to: p) : duration
+        onGlide?(duration)
+        // A slight arc instead of a ruler-straight line.
+        let dx = p.x - from.x, dy = p.y - from.y
+        let len = max(1, hypot(dx, dy))
+        let bow = min(60, len * 0.08)
+        let nx = -dy / len * bow, ny = dx / len * bow
         let steps = duration < 0.01 ? 1 : max(2, Int(duration * 120))
         let type: CGEventType = button == nil ? .mouseMoved : (button == .right ? .rightMouseDragged : .leftMouseDragged)
         for i in 1...steps {
             let t = Double(i) / Double(steps)
             let e = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2 // ease in-out
-            let q = CGPoint(x: from.x + (p.x - from.x) * e, y: from.y + (p.y - from.y) * e)
+            let arc = 4 * e * (1 - e) // 0 at both ends, 1 in the middle
+            let q = CGPoint(x: from.x + dx * e + nx * arc, y: from.y + dy * e + ny * arc)
             post(CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: q, mouseButton: button ?? .left))
             if steps > 1 { usleep(useconds_t(duration / Double(steps) * 1e6)) }
         }
@@ -47,7 +68,7 @@ enum Input {
         move(to: a, duration: glide)
         post(CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: a, mouseButton: .left))
         usleep(40_000)
-        move(to: b, duration: max(0.15, glide * 2), dragging: .left)
+        move(to: b, duration: glide < 0 ? max(0.25, autoDuration(from: a, to: b) * 1.5) : max(0.15, glide * 2), dragging: .left)
         usleep(30_000)
         post(CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: b, mouseButton: .left))
     }

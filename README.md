@@ -60,6 +60,16 @@ Glide sits at the top centre of the screen, like Skydive: a soft blue cloud with
 
 Glide hears you with **Whisper** (`openai/whisper-large-v3-turbo` on OpenRouter): it detects when you start talking, cuts the clip when you pause, and transcribes it (about 0.7–1.5 s, about $0.0001 per sentence). Whisper's usual guesses on background noise ("Thank you.") are dropped. Settings ▸ Speech recognition can switch to Apple's on-device recognizer, which is live and free but less accurate. Test without a mic: `build/Glide.app/Contents/MacOS/Glide --whisper-test some.wav`.
 
+## Model
+
+Default is `anthropic/claude-sonnet-5.5`. In side-by-side live tests (Calculator, TextEdit, Maps, a misspelled contact) it finished every task in 2–3 steps of ~1.5 s, while Haiku guessed ("done" before looking) and GPT-6.1 Terra was slower here. The instructions and tools are prompt-cached, so after the first step a step costs about $0.005 (a typical task is 1–4¢). Pick a cheaper model in Settings.
+
+## Smarter when stuck
+
+- `lookup_contact` fuzzy-searches your address book on this Mac, so "Hirum Hurts" finds "Hyrum Hurst" (asks for Contacts access once).
+- Rules for recovering: never stop after one failure, try sound-alike spellings / fewer letters, retype with `replace=true`, only call `done` after seeing the result.
+- The cursor glides visibly (0.2–0.45 s, slight arc) with a blue halo while Glide drives it; the halo shows in your screen recordings.
+
 ## No phantom speech, no chatter
 
 - Whisper invents "Thank you." and tags like `*click*` / `[Music]` for typing and room noise. Glide strips those, always drops a bare "thank you / thanks for watching / bye", and only passes a clip on if Apple's on-device recognizer also heard real words at the same moment.

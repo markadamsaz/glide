@@ -44,7 +44,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 \
   -framework AppKit -framework SwiftUI -framework ScreenCaptureKit -framework Speech \
-  -framework AVFoundation -framework Carbon -framework ApplicationServices \
+  -framework AVFoundation -framework Contacts -framework Carbon -framework ApplicationServices \
   Sources/*.swift -o "$APP/Contents/MacOS/Glide" 2> >(grep -E "error" >&2 || true)
 cp Info.plist "$APP/Contents/Info.plist"
 cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"

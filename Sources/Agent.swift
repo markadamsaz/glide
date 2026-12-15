@@ -151,6 +151,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func startSession() {
         guard !sessionActive else { hud.show(); return }
         sessionActive = true
+        Input.onGlide = { [weak self] d in self?.overlay.glow(for: d + 0.35) }
         Log.write("session start model=\(settings.model) speed=\(settings.speed.rawValue) ax=\(AXScanner.hasPermission) screen=\(ScreenCapture.hasPermission) key=\(!settings.apiKey.isEmpty)")
         history = []; requests = []; inbox = []
         ActionRunner.queue.async { self.drawings.removeAll() }
@@ -397,15 +398,17 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             var replyBuf = ""
             parser.onText = { [weak self] chunk in
                 if firstAt == 0 { firstAt = CFAbsoluteTimeGetCurrent() }
-                replyBuf += chunk
-                let shown = replyBuf
-                if self?.stepIsPartial != true { self?.m.set { $0.reply = shown } } // stay quiet while they talk
+                replyBuf += chunk // shown at the end of the step only if it's the answer (no tools) and not a repeat
             }
             parser.onToolCall = { call in
                 if firstAt == 0 { firstAt = CFAbsoluteTimeGetCurrent() }
                 runner.enqueue(call)
             }
             var body = requestBody(speed: speed)
+            if let dir = ProcessInfo.processInfo.environment["GLIDE_DUMP_DIR"], // replay steps against other models
+               let data = try? JSONSerialization.data(withJSONObject: body) {
+                try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(String(format: "step-%.3f.json", CFAbsoluteTimeGetCurrent())))
+            }
             if retriedPlain { body["reasoning"] = nil; body["parallel_tool_calls"] = nil }
             let key = settings.apiKey
             let task = Task { try await self.client.stream(body: body, key: key, parser: parser) }
@@ -434,7 +437,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 }
             }
             if res.cost > 0 { m.set { $0.cost += res.cost } }
-            if !res.text.isEmpty && res.toolCalls.isEmpty && !stepIsPartial { speak(res.text) }
+            if !res.text.isEmpty && res.toolCalls.isEmpty && !stepIsPartial {
+                if let why = repeatReason(res.text) { Log.write("   text kept quiet (\(why))") }
+                else { noteSaid(res.text); let t = res.text; m.set { $0.reply = t }; speak(res.text) }
+            }
 
             if let failure, !(failure is CancellationError), (failure as? URLError)?.code != .cancelled {
                 let msg = failure.localizedDescription
@@ -462,10 +468,17 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    /// Claude models cache the (large, unchanging) instructions and tools between steps: cheaper and quicker.
+    private func systemMessage() -> [String: Any] {
+        let text = Prompt.system + "\n\n" + Memory.shared.promptBlock
+        guard settings.model.hasPrefix("anthropic/") else { return ["role": "system", "content": text] }
+        return ["role": "system", "content": [["type": "text", "text": text, "cache_control": ["type": "ephemeral"]]]]
+    }
+
     private func requestBody(speed: SpeedMode) -> [String: Any] {
         [
             "model": settings.model,
-            "messages": [["role": "system", "content": Prompt.system + "\n\n" + Memory.shared.promptBlock]] + history,
+            "messages": [systemMessage()] + history,
             "tools": Prompt.tools,
             "tool_choice": "auto",
             "parallel_tool_calls": true,
@@ -582,7 +595,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func execute(_ call: ToolCall) -> (result: String, finished: Bool) {
         let a = call.args
         let speed = settings.speed
-        let glide = speed.cursorGlide / max(0.25, settings.mouseSpeed)
+        Input.glideSpeed = settings.mouseSpeed
+        let glide = -1.0 // distance-based, always visible
         func num(_ k: String) -> CGFloat? {
             if let d = a[k] as? Double { return CGFloat(d) }
             if let i = a[k] as? Int { return CGFloat(i) }
@@ -674,6 +688,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let text = a["text"] as? String ?? ""
             if let why = keyboardBlocked() { return (why, false) }
             act("Typing")
+            if (a["replace"] as? Bool) == true { Input.key("cmd+a"); usleep(30_000) }
             Input.type(text, fast: speed == .fastest)
             let check = Self.verifyTyped(text) // read it back, like Freefall's verify step
             if (a["submit"] as? Bool) == true { Input.key("return") }
@@ -758,6 +773,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             if let id { drawings[id] = nil } else { drawings.removeAll() }
             overlay.clear(id)
             return ("cleared \(id ?? "all")", false)
+
+        case "lookup_contact":
+            let name = a["name"] as? String ?? ""
+            act("Looking up \(name)")
+            let r = ContactLookup.find(name)
+            Log.write("   lookup_contact \(name): \(r.replacingOccurrences(of: "\n", with: " | ").prefix(200))")
+            return (r, false)
 
         case "say":
             let text = a["text"] as? String ?? ""
@@ -938,7 +960,12 @@ extension Agent {
         func norm(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
         let want = norm(text), have = norm(value)
         guard !want.isEmpty, want.count <= 2000 else { return "" }
-        if have.contains(want) { return " (checked: it's in the field)" }
+        if have == want { return " (checked: the field now says exactly that)" }
+        if have.contains(want) {
+            // Fine in a document, but in a short field it usually means old text is still there.
+            if value.count <= 120 && !value.contains("\n") { return ". The field now says \"\(value)\": check that's what you want (use replace=true to overwrite)." }
+            return " (checked: it's in the field)"
+        }
         let shown = value.count > 80 ? String(value.suffix(80)) : value
         Log.write("   type check FAILED: field shows \"\(shown)\"")
         return ". WARNING: the focused field now shows \"\(shown)\", which doesn't contain what you typed. Look and fix it."
