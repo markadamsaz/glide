@@ -59,6 +59,24 @@ struct SettingsView: View {
                 Text("Changes apply the next time you start Glide (⌃⌥Space twice).").font(.caption).foregroundStyle(.secondary)
                 Toggle("Speak replies out loud", isOn: $s.speakReplies)
             }
+            Section("Drawing on your screen") {
+                Picker("Handwriting", selection: $s.drawFont) {
+                    ForEach(Hand.fonts + ["System"], id: \.self) { f in
+                        Text(f == "System" ? "System (neat)" : f).font(Font(Hand.font(14, family: f))).tag(f)
+                    }
+                }
+                HStack(spacing: 14) {
+                    Text("Click here →").font(Font(Hand.font(22, family: s.drawFont))).foregroundStyle(GlideColor.blue)
+                    Text("remember: milk, eggs").font(Font(Hand.font(18, family: s.drawFont))).foregroundStyle(GlideColor.blue)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color(red: 1, green: 0.99, blue: 0.95)))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(GlideColor.blue.opacity(0.6), lineWidth: 1.5))
+                        .rotationEffect(.degrees(-1.2))
+                }
+                .padding(.vertical, 4)
+                Text("Glide writes notes, labels and arrows by hand in this style. Changes show right away.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Controls") {
                 Text("⌃⌥Space start/stop  •  Esc Esc stop  •  move the mouse to take over  •  click the Glide app to open this window")
                     .font(.caption)

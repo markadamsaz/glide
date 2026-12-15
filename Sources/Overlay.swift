@@ -2,7 +2,7 @@ import AppKit
 
 /// Something Glide drew on top of your screen. Coordinates are global points (top-left origin).
 struct Drawing {
-    enum Kind: String { case text, arrow, circle, rect, highlight, line, freehand }
+    enum Kind: String { case text, note, arrow, circle, rect, highlight, line, freehand }
     var id: String
     var kind: Kind
     var points: [CGPoint]
@@ -12,6 +12,7 @@ struct Drawing {
     var color: NSColor = GlideColor.ns
     var fontSize: CGFloat = 28
     var lineWidth: CGFloat = 4
+    var born: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()   // for the pop-in animation
 
     var summary: String {
         let p = points.first.map { "\(Int($0.x)),\(Int($0.y))" } ?? ""
@@ -46,9 +47,11 @@ final class OverlayController {
 
     func add(_ d: Drawing) {
         DispatchQueue.main.async {
+            self.window.orderFrontRegardless()
             self.view.drawings.removeAll { $0.id == d.id }
+            var d = d; d.born = CFAbsoluteTimeGetCurrent()
             self.view.drawings.append(d)
-            self.view.needsDisplay = true
+            self.view.animateIn()
         }
     }
 
@@ -75,6 +78,21 @@ final class OverlayView: NSView {
     private var ripples: [(p: CGPoint, t0: CFAbsoluteTime)] = []
     private var timer: Timer?
     private var haloUntil: CFAbsoluteTime = 0
+    private var popTimer: Timer?
+
+    /// Redraw at 60 fps for a moment so new drawings can grow in.
+    func animateIn() {
+        needsDisplay = true
+        guard popTimer == nil else { return }
+        let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.needsDisplay = true
+            let now = CFAbsoluteTimeGetCurrent()
+            if !self.drawings.contains(where: { now - $0.born < $0.drawDuration + 0.05 }) { self.popTimer?.invalidate(); self.popTimer = nil }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        popTimer = t
+    }
     private var haloTimer: Timer?
 
     func showHalo(until t: CFAbsoluteTime) {
@@ -133,52 +151,102 @@ final class OverlayView: NSView {
     }
 
     private func render(_ d: Drawing) {
-        d.color.setStroke()
+        let age = CFAbsoluteTimeGetCurrent() - d.born
+        let k = Hand.ease(CGFloat(min(1, age / d.drawDuration)))
+        var g = Hand.RNG(d.id + d.kind.rawValue)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+
+        if d.kind == .text || d.kind == .note { renderWriting(d, k, &g); return }
+
+        var strokes: [[CGPoint]] = []
+        var width = d.lineWidth + 0.5
+        var markerMode = false
         switch d.kind {
-        case .text:
-            guard let p = d.points.first else { return }
-            let font = NSFont.systemFont(ofSize: d.fontSize, weight: .bold)
-            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: d.color]
-            let s = NSAttributedString(string: d.text, attributes: attrs)
-            let sz = s.size()
-            let bg = NSRect(x: p.x - 8, y: p.y - 4, width: sz.width + 16, height: sz.height + 8)
-            NSColor.black.withAlphaComponent(0.55).setFill()
-            NSBezierPath(roundedRect: bg, xRadius: 8, yRadius: 8).fill()
-            s.draw(at: p)
-        case .arrow, .line:
+        case .arrow:
             guard d.points.count >= 2 else { return }
-            let a = d.points[0], b = d.points[1]
-            let path = NSBezierPath()
-            path.move(to: a); path.line(to: b)
-            path.lineWidth = d.lineWidth; path.lineCapStyle = .round
-            path.stroke()
-            if d.kind == .arrow {
-                let ang = atan2(b.y - a.y, b.x - a.x), len: CGFloat = 18 + d.lineWidth * 2
-                let head = NSBezierPath()
-                head.move(to: b)
-                head.line(to: CGPoint(x: b.x - len * cos(ang - .pi / 7), y: b.y - len * sin(ang - .pi / 7)))
-                head.line(to: CGPoint(x: b.x - len * cos(ang + .pi / 7), y: b.y - len * sin(ang + .pi / 7)))
-                head.close()
-                d.color.setFill(); head.fill()
-            }
+            strokes = Hand.arrow(d.points[0], d.points[1], width: d.lineWidth, &g)
+        case .line:
+            guard d.points.count >= 2 else { return }
+            strokes = [Hand.line(d.points[0], d.points[1], bow: g.r(min(6, hypot(d.points[1].x - d.points[0].x, d.points[1].y - d.points[0].y) * 0.02)), &g)]
         case .circle:
             guard let c = d.points.first else { return }
-            let path = NSBezierPath(ovalIn: NSRect(x: c.x - d.radius, y: c.y - d.radius, width: d.radius * 2, height: d.radius * 2))
-            path.lineWidth = d.lineWidth; path.stroke()
-        case .rect, .highlight:
+            let w = d.size.width > 0 ? d.size.width : d.radius * 2, h = d.size.height > 0 ? d.size.height : d.radius * 2
+            strokes = [Hand.ellipse(c, rx: w / 2, ry: h / 2, &g)]
+        case .rect:
             guard let p = d.points.first else { return }
-            let r = NSRect(origin: p, size: d.size)
-            let path = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
-            if d.kind == .highlight { d.color.withAlphaComponent(0.25).setFill(); path.fill() }
-            path.lineWidth = d.lineWidth; path.stroke()
+            strokes = Hand.box(CGRect(origin: p, size: d.size), &g)
+        case .highlight:
+            guard let p = d.points.first else { return }
+            let m = Hand.marker(CGRect(origin: p, size: d.size), &g)
+            strokes = m.strokes; width = m.width; markerMode = true
         case .freehand:
-            guard d.points.count >= 2 else { return }
-            let path = NSBezierPath()
-            path.move(to: d.points[0])
-            for p in d.points.dropFirst() { path.line(to: p) }
-            path.lineWidth = d.lineWidth; path.lineCapStyle = .round; path.lineJoinStyle = .round
-            path.stroke()
+            strokes = [Hand.smooth(d.points)]
+        case .text, .note: return
         }
+        let path = Hand.partial(strokes, k)
+        path.lineCapStyle = .round; path.lineJoinStyle = .round
+        if markerMode {
+            d.color.withAlphaComponent(0.32).setStroke()
+            path.lineWidth = width; path.lineCapStyle = .butt
+            path.stroke()
+            return
+        }
+        // White under-stroke + soft glow so the ink reads on any background.
+        let glow = NSShadow()
+        glow.shadowColor = d.color.withAlphaComponent(0.45)
+        glow.shadowBlurRadius = 8
+        glow.shadowOffset = .zero
+        glow.set()
+        NSColor.white.withAlphaComponent(0.9).setStroke()
+        path.lineWidth = width + 3.5
+        path.stroke()
+        NSShadow().set()
+        d.color.setStroke()
+        path.lineWidth = width
+        path.stroke()
+    }
+
+    /// Handwritten words: plain text with a white edge, or a note card. Letters appear as if being written.
+    private func renderWriting(_ d: Drawing, _ k: CGFloat, _ g: inout Hand.RNG) {
+        guard let p = d.points.first, !d.text.isEmpty else { return }
+        let font = Hand.font(d.fontSize)
+        let para = NSMutableParagraphStyle(); para.lineSpacing = 2
+        let shown = String(d.text.prefix(Int((CGFloat(d.text.count) * k).rounded(.up))))
+        if d.kind == .text {
+            let halo: [NSAttributedString.Key: Any] = [.font: font, .strokeColor: NSColor.white, .strokeWidth: 14, .paragraphStyle: para]
+            let ink: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: d.color, .paragraphStyle: para]
+            let glow = NSShadow(); glow.shadowColor = NSColor.black.withAlphaComponent(0.25); glow.shadowBlurRadius = 6; glow.shadowOffset = .zero
+            glow.set()
+            NSAttributedString(string: shown, attributes: halo).draw(at: p)
+            NSShadow().set()
+            NSAttributedString(string: shown, attributes: ink).draw(at: p)
+            return
+        }
+        // Note card: paper with a hand-drawn edge, slightly tilted, text written onto it.
+        let ink: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: d.color, .paragraphStyle: para]
+        let full = NSAttributedString(string: d.text, attributes: ink)
+        let maxW = max(160, d.size.width > 0 ? d.size.width : 360)
+        let tb = full.boundingRect(with: CGSize(width: maxW, height: 2000), options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let pad: CGFloat = 18
+        let card = CGRect(x: p.x, y: p.y, width: ceil(tb.width) + pad * 2, height: ceil(tb.height) + pad * 2)
+        let tilt = g.r(0.022)
+        let tr = NSAffineTransform()
+        tr.translateX(by: card.midX, yBy: card.midY); tr.rotate(byRadians: tilt); tr.translateX(by: -card.midX, yBy: -card.midY)
+        tr.concat()
+        let appear = min(1, k * 4)
+        let shadow = NSShadow(); shadow.shadowColor = NSColor.black.withAlphaComponent(0.28 * appear); shadow.shadowBlurRadius = 14; shadow.shadowOffset = NSSize(width: 0, height: -4)
+        shadow.set()
+        NSColor(calibratedRed: 1, green: 0.99, blue: 0.95, alpha: 0.96 * appear).setFill()
+        NSBezierPath(roundedRect: card, xRadius: 6, yRadius: 6).fill()
+        NSShadow().set()
+        let edge = Hand.partial(Hand.box(card.insetBy(dx: 3, dy: 3), &g), min(1, k * 2.5))
+        edge.lineWidth = 2; edge.lineCapStyle = .round
+        d.color.withAlphaComponent(0.7).setStroke()
+        edge.stroke()
+        NSAttributedString(string: shown, attributes: ink)
+            .draw(with: CGRect(x: card.minX + pad, y: card.minY + pad, width: maxW, height: tb.height + 4),
+                  options: [.usesLineFragmentOrigin, .usesFontLeading])
     }
 }
 

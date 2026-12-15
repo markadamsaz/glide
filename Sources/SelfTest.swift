@@ -38,6 +38,14 @@ enum SelfTest {
         catch { check(error.localizedDescription == "Rate limited", "error chunk throws") }
         // Key parsing
         check(Input.keyCodes["return"] == 36 && Input.keyCodes["t"] == 17, "key codes")
+        for (raw, want) in [("x-apple.systempreferences:com.apple.Displays-Settings.extension", "x-apple.systempreferences:com.apple.Displays-Settings.extension"),
+                            ("maps://?saddr=Phoenix&daddr=Tucson", "maps://?saddr=Phoenix&daddr=Tucson"),
+                            ("wikipedia.org", "https://wikipedia.org"), ("localhost:3000", "https://localhost:3000"),
+                            ("https://example.com/a", "https://example.com/a"), ("mailto:a@b.com", "mailto:a@b.com")] {
+            let got = Agent.makeURL(raw)?.absoluteString ?? "nil"
+            check(got == want, "url \(raw) -> \(got)")
+        }
+        check(Agent.makeURL("~/Downloads")?.path == NSHomeDirectory() + "/Downloads", "url ~/Downloads")
         // Whisper's inventions, taken from real logs.
         let cleanCases: [(String, String)] = [
             ("*crickets*", ""), ("*ahem*  -", ""),

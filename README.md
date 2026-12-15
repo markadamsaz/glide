@@ -97,3 +97,21 @@ build/Glide.app/Contents/MacOS/Glide --parse-test   # streaming parser, no key n
 build/Glide.app/Contents/MacOS/Glide --self-test    # screen capture, accessibility scan, overlay; never clicks
 open ~/Applications/Glide.app --args --dev-inbox    # then write a task to ~/Library/Application Support/Glide/inbox.txt
 ```
+
+## Drawing on your screen
+Glide draws like a person sketching with a pen: wobbly strokes that draw themselves on, loops that overshoot,
+open arrowheads, marker highlights, underlines, handwritten labels, and **note cards** it can pin to your screen
+(steps, numbers, reminders). Pick the handwriting in **Settings ▸ Drawing on your screen**.
+Marks given an element `[id]` fit that control's exact outline; circles aimed by position snap to the nearest control.
+Glide won't draw at a position on a screen it hasn't looked at yet (after opening an app or page it looks first).
+
+## Positions for Gemini
+Gemini models point on a 0–1000 grid, not in pixels. With a `google/` model Glide gives and reads every position
+(element centres, cursor, text boxes, clicks, drawings) on that grid, which fixed clicks and drawings landing
+far below their target.
+
+## Faster opening
+`open_url` handles web addresses, app links (`maps://?saddr=…&daddr=…`, `x-apple.systempreferences:…`) and folders
+(`~/Downloads`), can choose the browser, and waits until the page or app is in front, so no extra wait/return steps.
+After opening, Glide waits for the new window's controls to finish loading before it looks.
+

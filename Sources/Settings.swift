@@ -51,6 +51,8 @@ final class Settings: ObservableObject {
     @Published var whisperModel: String { didSet { d.set(whisperModel, forKey: "whisperModel") } }
     /// Start on the clear first part of a spoken request before you finish the sentence (like Skydive).
     @Published var actWhileTalking: Bool { didSet { d.set(actWhileTalking, forKey: "actWhileTalking") } }
+    /// The handwriting Glide uses when it writes on your screen.
+    @Published var drawFont: String { didSet { d.set(drawFont, forKey: "drawFont") } }
 
     private init() {
         model = d.string(forKey: "model") ?? "google/gemini-3-flash-preview"
@@ -62,6 +64,7 @@ final class Settings: ObservableObject {
         speechEngine = d.string(forKey: "speechEngine") ?? "whisper"
         whisperModel = d.string(forKey: "whisperModel") ?? WhisperListener.defaultModel
         actWhileTalking = d.object(forKey: "actWhileTalking") as? Bool ?? true
+        drawFont = d.string(forKey: "drawFont") ?? "Bradley Hand"
     }
 
     static var supportDir: URL {

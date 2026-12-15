@@ -101,16 +101,27 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     // MARK: coordinate mapping (image pixels <-> global points)
-    var scale: CGFloat { imageSize.width > 0 ? imageSize.width / displayBounds.width : 1 }
+    // "Model units" are what the model sees and gives back: screenshot pixels, or a 0–1000 grid when `grid` is on
+    // (Gemini models are trained to point on a 0–1000 grid and do it far more accurately than in pixels).
+    var grid = false
+    var scale: CGFloat { imageSize.width > 0 ? imageSize.width / displayBounds.width : 1 }   // real pixels per point
+    var unitSize: CGSize { grid ? CGSize(width: 1000, height: 1000) : imageSize }
+    var sx: CGFloat { grid ? 1000 / max(1, displayBounds.width) : scale }    // model units per point, across
+    var sy: CGFloat { grid ? 1000 / max(1, displayBounds.height) : scale }   // and down
     func toGlobal(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: displayBounds.minX + p.x / scale, y: displayBounds.minY + p.y / scale)
+        CGPoint(x: displayBounds.minX + p.x / sx, y: displayBounds.minY + p.y / sy)
     }
     func toImage(_ r: CGRect) -> CGRect {
-        CGRect(x: (r.minX - displayBounds.minX) * scale, y: (r.minY - displayBounds.minY) * scale,
-               width: r.width * scale, height: r.height * scale)
+        CGRect(x: (r.minX - displayBounds.minX) * sx, y: (r.minY - displayBounds.minY) * sy,
+               width: r.width * sx, height: r.height * sy)
+    }
+    /// A box in real screenshot pixels (e.g. from text recognition) in model units.
+    func pixelsToModel(_ r: CGRect) -> CGRect {
+        toImage(CGRect(x: displayBounds.minX + r.minX / scale, y: displayBounds.minY + r.minY / scale,
+                       width: r.width / scale, height: r.height / scale))
     }
     func toImage(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: (p.x - displayBounds.minX) * scale, y: (p.y - displayBounds.minY) * scale)
+        CGPoint(x: (p.x - displayBounds.minX) * sx, y: (p.y - displayBounds.minY) * sy)
     }
 
     static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }

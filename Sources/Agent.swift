@@ -58,7 +58,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var expectedName = ""
     /// Set when the screen changed under us mid-batch: skip the rest and look again.
     private(set) var batchAbort = false
-    func resetBatch() { batchAbort = false }
+    func resetBatch() { batchAbort = false; screenMoved = false }
+    /// Set once open_app/open_url ran in this batch: the screenshot no longer matches, so don't draw by position.
+    private var screenMoved = false
+    /// An app or page was opened since the last look: its controls may still be loading.
+    private var openedSinceLook = false
 
     private var frontPID: pid_t { NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
 
@@ -544,20 +548,34 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private struct Observation { let jpeg: Data?; let text: String }
 
     private func observe(speed: SpeedMode, asked requests: [String]) -> Observation {
-        let jpeg = capture.latestJPEG(quality: speed.jpegQuality)
         let target = targetApp
-        let scan = ax.scan(app: target, budget: speed.axBudget, visible: capture.displayBounds)
+        var scan = ax.scan(app: target, budget: speed.axBudget, visible: capture.displayBounds)
+        if openedSinceLook {
+            // Just opened something: wait until its controls stop appearing, so nothing has to be guessed.
+            openedSinceLook = false
+            for _ in 0..<4 {
+                usleep(220_000)
+                let again = ax.scan(app: target, budget: speed.axBudget, visible: capture.displayBounds)
+                let grew = again.elements.count > scan.elements.count
+                scan = again
+                if !grew { break }
+            }
+        }
+        let jpeg = capture.latestJPEG(quality: speed.jpegQuality)
         ActionRunner.queue.sync {
             self.expectedPID = target?.processIdentifier ?? 0
             self.expectedName = target?.localizedName ?? "the app"
         }
         Log.write("observe: app=\(scan.app) window=\"\(scan.window)\" elements=\(scan.elements.count) roots=\(scan.roots) visited=\(scan.visited) jpeg=\((jpeg?.count ?? 0) / 1024)KB quiet=\(Int(capture.quietFor * 1000))ms")
+        capture.grid = settings.model.hasPrefix("google/")
         let img = capture.imageSize
         let cur = capture.toImage(Input.cursor)
         let f = DateFormatter(); f.dateFormat = "EEE d MMM yyyy, HH:mm:ss"
         var s = "SCREEN at \(f.string(from: Date()))\n"
         if jpeg != nil {
-            s += "Screenshot attached: \(Int(img.width))x\(Int(img.height)) px. All x,y you use are in these pixels.\n"
+            s += capture.grid
+                ? "Screenshot attached. All positions (element centers, cursor, text boxes, and every x,y you give) use a 0–1000 grid over the screenshot: x 0 = left edge, 1000 = right edge; y 0 = top, 1000 = bottom. Sizes (width, height, radius) use the same grid.\n"
+                : "Screenshot attached: \(Int(img.width))x\(Int(img.height)) px. All x,y you use are in these pixels.\n"
         } else {
             s += "No screenshot available (Screen Recording permission missing?). Rely on the element list.\n"
         }
@@ -709,7 +727,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "scroll":
             ensureTargetFocused()
-            let p = target()?.0 ?? capture.toGlobal(CGPoint(x: capture.imageSize.width / 2, y: capture.imageSize.height / 2))
+            let p = target()?.0 ?? capture.toGlobal(CGPoint(x: capture.unitSize.width / 2, y: capture.unitSize.height / 2))
             let dy = Int(num("dy") ?? 0), dx = Int(num("dx") ?? 0)
             act("Scrolling")
             Input.scroll(at: p, dx: dx, dy: dy, glide: glide)
@@ -774,13 +792,42 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             if ready, let f = NSWorkspace.shared.frontmostApplication {
                 expectedPID = f.processIdentifier; expectedName = f.localizedName ?? name
             }
+            screenMoved = true; openedSinceLook = true
             return (ready ? "opened \(name); it is now in front" : "asked macOS to open \(name) but it is not in front yet; check the screen", false)
 
         case "open_url":
-            guard let s = a["url"] as? String, let url = URL(string: s.contains("://") ? s : "https://\(s)") else { return ("error: bad url", false) }
-            act("Opening \(url.host ?? s)")
-            NSWorkspace.shared.open(url)
-            return ("opened \(url.absoluteString)", false)
+            let raw = (a["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = Self.makeURL(raw) else { return ("error: \"\(raw)\" isn't a web address, app link or folder path", false) }
+            // No existence check here: touching ~/Documents or ~/Downloads would make macOS ask the user to give Glide
+            // access to them. Finder opens the folder itself; NSWorkspace reports failure if it can't.
+            let appName = (a["app"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            act("Opening \(url.host ?? url.lastPathComponent)")
+            let before = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            if !appName.isEmpty {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                p.arguments = ["-a", appName, url.absoluteString]
+                p.standardError = FileHandle.nullDevice
+                do { try p.run(); p.waitUntilExit() } catch { return ("error: \(error.localizedDescription)", false) }
+                if p.terminationStatus != 0 { return ("error: no app called \(appName)", false) }
+            } else if !NSWorkspace.shared.open(url) {
+                return ("error: nothing on this Mac can open \(url.absoluteString)", false)
+            }
+            // Wait for the app that opens it to come forward and draw, so no separate wait step is needed.
+            let handler = appName.isEmpty ? NSWorkspace.shared.urlForApplication(toOpen: url)?.standardizedFileURL : nil
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline, let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier == before {
+                if let handler, f.bundleURL?.standardizedFileURL == handler { break } // it was already in front
+                if !appName.isEmpty, f.localizedName?.lowercased() == appName.lowercased() { break }
+                usleep(50_000)
+            }
+            usleep(url.scheme?.hasPrefix("http") == true ? 600_000 : 350_000)
+            let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+            if let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                expectedPID = f.processIdentifier; expectedName = f.localizedName ?? "the app"
+            }
+            screenMoved = true; openedSinceLook = true
+            return ("opened \(url.absoluteString) in \(front); it is in front now (no need to wait or press return)", false)
 
         case "wait":
             let ms = min(5000, max(0, Int(num("ms") ?? 500)))
@@ -797,7 +844,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let hits = TextFinder.find(q, in: img)
             if hits.isEmpty { return ("no visible text matching \"\(q)\"", false) }
             return (hits.map { h in
-                "\"\(h.text.prefix(60))\" box x=\(Int(h.box.minX)) y=\(Int(h.box.minY)) w=\(Int(h.box.width)) h=\(Int(h.box.height)) center=\(Int(h.box.midX)),\(Int(h.box.midY))"
+                let b = capture.pixelsToModel(h.box)
+                return "\"\(h.text.prefix(60))\" box x=\(Int(b.minX)) y=\(Int(b.minY)) w=\(Int(b.width)) h=\(Int(b.height)) center=\(Int(b.midX)),\(Int(b.midY))"
             }.joined(separator: "\n"), false)
 
         case "clear_drawings":
@@ -859,18 +907,83 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    /// Fits a mark to an element's frame (global points): ellipse around it, box on it, arrow pointing at it.
+    private func drawAround(_ f: CGRect, label: String?, shape: Drawing.Kind, d base: Drawing, text: String?) -> String {
+        var d = base
+        let screen = NSScreen.screens.first?.frame ?? .zero
+        let pad: CGFloat = 8
+        var extra: Drawing?
+        switch shape {
+        case .circle:
+            d.points = [CGPoint(x: f.midX, y: f.midY)]
+            d.size = CGSize(width: f.width * 1.18 + pad * 2, height: f.height * 1.35 + pad * 2)
+        case .rect, .highlight:
+            d.points = [CGPoint(x: f.minX - pad / 2, y: f.minY - pad / 2)]
+            d.size = CGSize(width: f.width + pad, height: f.height + pad)
+        case .line:
+            // Underline it.
+            d.points = [CGPoint(x: f.minX - 4, y: f.maxY + 4), CGPoint(x: f.maxX + 4, y: f.maxY + 3)]
+        case .arrow:
+            // Come from below-right if there's room, otherwise from whichever side has space.
+            let dx: CGFloat = f.maxX + 140 < screen.maxX ? 1 : -1
+            let dy: CGFloat = f.maxY + 110 < screen.maxY ? 1 : -1
+            // Small things: aim at a corner. Wide fields/bars: aim at the middle of the bottom (or top) edge.
+            let wide = f.width > 160
+            let tipX = wide ? f.midX + dx * min(60, f.width * 0.2) : (dx > 0 ? f.maxX + 6 : f.minX - 6)
+            let tip = CGPoint(x: tipX, y: dy > 0 ? f.maxY + 6 : f.minY - 6)
+            let tail = CGPoint(x: tip.x + dx * 110, y: tip.y + dy * 80)
+            d.points = [tail, tip]
+            if let text, !text.isEmpty {
+                var t = Drawing(id: d.id + "-label", kind: .text, points: [])
+                t.text = text; t.color = d.color; t.fontSize = 26
+                let w = NSAttributedString(string: text, attributes: [.font: Hand.font(26)]).size().width + 8
+                t.points = [CGPoint(x: dx > 0 ? tail.x - 8 : tail.x - w + 8, y: dy > 0 ? tail.y + 4 : tail.y - 40)]
+                extra = t
+            }
+        case .text, .note:
+            d.points = [CGPoint(x: f.minX, y: f.maxY + 10)]
+        case .freehand:
+            return "error: freehand needs points, not an element"
+        }
+        drawings[d.id] = d
+        overlay.add(d)
+        if let extra { drawings[extra.id] = extra; overlay.add(extra) }
+        m.set { $0.state = .acting; $0.activity = "Drawing" }
+        return "drew \(shape.rawValue) id=\(d.id) fitted to \"\(label ?? "element")\"" + (extra != nil ? " with its label" : "")
+    }
+
     private func draw(_ a: [String: Any], num: (String) -> CGFloat?) -> String {
         guard let shape = Drawing.Kind(rawValue: (a["shape"] as? String ?? "").lowercased()) else { return "error: unknown shape" }
         drawCounter += 1
         let id = (a["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "d\(drawCounter)"
         func g(_ x: CGFloat, _ y: CGFloat) -> CGPoint { capture.toGlobal(CGPoint(x: x, y: y)) }
-        let s = 1 / capture.scale
+        let s = 1 / capture.sx, sY = 1 / capture.sy   // points per model unit
         var d = Drawing(id: id, kind: shape, points: [])
         d.color = NSColor.named(a["color"] as? String)
         d.text = a["text"] as? String ?? ""
         d.fontSize = (num("size") ?? 30) * max(1, s * 0.75)
         d.lineWidth = num("line_width") ?? 4
+        if screenMoved && shape != .note {
+            batchAbort = true   // and don't let a "done" in the same turn claim it was drawn
+            return "skipped: you opened something new in this turn, so the screen has changed. Look at the new screen, then draw"
+        }
+        // Aim at an on-screen element by its [id]: Glide uses its exact outline, so marks fit perfectly.
+        if let eid = num("element").map({ Int($0) }) {
+            guard let e = ax.lastElements[eid] else { return "error: no element [\(eid)] on the current screen" }
+            return drawAround(e.frame, label: e.label, shape: shape, d: d, text: a["text"] as? String)
+        }
         switch shape {
+        case .note:
+            guard !d.text.isEmpty else { return "error: a note needs text" }
+            d.fontSize = (num("size") ?? 22) * max(1, s * 0.75)
+            if let w = num("width") { d.size = CGSize(width: w * s, height: 0) }   // note width
+            if let x = num("x"), let y = num("y") { d.points = [g(x, y)] }
+            else {
+                // No spot given: pin it top right, below any notes already there.
+                let scr = NSScreen.screens.first?.frame ?? .zero
+                let below = drawings.values.filter { $0.kind == .note && $0.id != id }.compactMap { $0.points.first?.y }.max()
+                d.points = [CGPoint(x: scr.maxX - 420, y: below.map { $0 + 40 + CGFloat(d.text.count / 30 + 1) * 30 } ?? 110)]
+            }
         case .text:
             guard let x = num("x"), let y = num("y") else { return "error: need x,y" }
             d.points = [g(x, y)]
@@ -881,10 +994,17 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             guard let x = num("x"), let y = num("y") else { return "error: need x,y" }
             d.points = [g(x, y)]
             d.radius = (num("radius") ?? 40) * s
+            // A circle aimed by position at a control (switch, button, field)? Fit it to that control's outline.
+            if num("width") == nil, let hit = ax.lastElements.values
+                .filter({ $0.frame.insetBy(dx: -12, dy: -12).contains(d.points[0]) && $0.frame.width < 460 && $0.frame.height < 120 })
+                .min(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+                return drawAround(hit.frame, label: hit.label, shape: .circle, d: d, text: nil)
+            }
+            if let w = num("width"), let h = num("height") { d.size = CGSize(width: w * s, height: h * sY) }
         case .rect, .highlight:
             guard let x = num("x"), let y = num("y"), let w = num("width"), let h = num("height") else { return "error: need x,y,width,height" }
             d.points = [g(x, y)]
-            d.size = CGSize(width: w * s, height: h * s)
+            d.size = CGSize(width: w * s, height: h * sY)
         case .freehand:
             let pts = (a["points"] as? [[Any]]) ?? []
             d.points = pts.compactMap { p in
@@ -1001,6 +1121,24 @@ extension Agent {
         let shown = value.count > 80 ? String(value.suffix(80)) : value
         Log.write("   type check FAILED: field shows \"\(shown)\"")
         return ". WARNING: the focused field now shows \"\(shown)\", which doesn't contain what you typed. Look and fix it."
+    }
+}
+
+extension Agent {
+    /// Web addresses, app links (maps:, x-apple.systempreferences:, mailto:) and folder/file paths (~/Downloads).
+    static func makeURL(_ raw: String) -> URL? {
+        guard !raw.isEmpty else { return nil }
+        if raw.hasPrefix("/") || raw.hasPrefix("~") {
+            return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+        }
+        // Has its own scheme ("maps:", "x-apple.systempreferences:", "https:")? Use it as is.
+        if raw.range(of: #"^[a-zA-Z][a-zA-Z0-9+.\-]*:"#, options: .regularExpression) != nil,
+           !raw.contains(" "), let u = URL(string: raw), let scheme = u.scheme, !scheme.contains(".") || scheme.hasPrefix("x-apple") {
+            // "localhost:3000" or "example.com:8080" have no real scheme: treat those as web addresses.
+            if !(raw.range(of: #"^[^:/]+:\d+"#, options: .regularExpression) != nil) { return u }
+        }
+        let fixed = raw.replacingOccurrences(of: " ", with: "%20")
+        return URL(string: "https://" + fixed)
     }
 }
 

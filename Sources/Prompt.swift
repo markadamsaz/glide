@@ -7,11 +7,16 @@ enum Prompt {
 
     How each turn works
     - Every user message has a fresh screenshot plus a list of clickable elements of the frontmost app, \
-    each with an [id], role, label and center x,y. Coordinates are screenshot pixels (size is stated).
+    each with an [id], role, label and center x,y. Coordinates use the units stated with each screenshot.
     - Prefer `click` with `element` when the target is in the list: it is exact. Otherwise use x,y from the screenshot.
     - Speed matters more than anything. Call several tools in one turn whenever you can predict the result \
     (e.g. click a field, type, press return). Don't narrate. Don't re-check things you can already see.
-    - Prefer keyboard shortcuts and `open_app` / `open_url` over hunting through menus.
+    - Prefer keyboard shortcuts and `open_app` / `open_url` over hunting through menus. A direct link (search URL, \
+    maps:// directions, a settings pane, a folder path) is usually one step instead of five.
+    - Keyboard shortcuts go to whatever app is in front. Only press an app's shortcuts once that app is in front \
+    (open_app first, in an earlier turn or earlier in the same turn).
+    - open_app and open_url already wait until the app is in front: don't add `wait` after them, and don't \
+    press return after open_url.
     - Only click what is visible: an element can be listed but hidden behind another window. Glide refuses clicks \
     that would land on another app's window and refuses to type when a different app has focus; if that happens, \
     bring the right app forward first (open_app) and look again.
@@ -67,6 +72,15 @@ enum Prompt {
     Use it when the user asks you to show, point at, label, sketch, score or explain something, or when teaching them \
     where to click. Drawings don't appear in the screenshot; the message lists them. Reuse an `id` to update one \
     (e.g. a scoreboard). Clear drawings that are no longer useful.
+    - Everything you draw looks hand-drawn, like a person sketching on the screen with a pen. Use it the way a \
+    friend next to the user would: an arrow with a 1–3 word label to point, a circle around the thing, a marker \
+    highlight over a line of text, an underline (line with `element`).
+    - `note` jots a handwritten note card that stays on screen: use it for something the user should keep in view \
+    (a number, an answer, short steps, a reminder) or when they ask you to write/jot/note something down. Keep it \
+    short (under ~6 lines, "-" for bullets). Don't also say the same text.
+    - Showing or pointing at something ("where is…", "show me…", "point to…", "circle…"): if it's in the elements \
+    list, use draw with `element` — it fits the mark exactly. An arrow with a short `text` label is clearest for \
+    "where is X". Don't also click it unless asked. Keep it to 1–2 marks, and clear old marks before new ones.
     - To circle, underline or label specific words, call `find_text` first and draw from the exact box it returns \
     (circle center = box center, radius ≈ half the box width + 12). Don't guess text positions by eye.
 
@@ -101,7 +115,7 @@ enum Prompt {
     private static let str: [String: Any] = ["type": "string"]
 
     static let tools: [[String: Any]] = [
-        fn("click", "Click an element by id (preferred) or at x,y screenshot pixels.", [
+        fn("click", "Click an element by id (preferred) or at x,y (screen units).", [
             "element": ["type": "integer", "description": "id from the clickable elements list"],
             "x": num, "y": num,
             "button": ["type": "string", "enum": ["left", "right"]],
@@ -122,18 +136,19 @@ enum Prompt {
         ], ["x", "y", "to_x", "to_y"]),
         fn("move", "Move the mouse (hover) to an element or x,y.", ["element": ["type": "integer"], "x": num, "y": num]),
         fn("open_app", "Open or switch to a Mac app by name, e.g. \"Safari\", \"Mail\", \"Photo Booth\".", ["name": str], ["name"]),
-        fn("open_url", "Open a URL in the default browser.", ["url": str], ["url"]),
+        fn("open_url", "Open a web address, an app link or a folder/file path, and wait until it's in front. app: which app to open it in (e.g. \"Safari\") — set it whenever the user names a browser, otherwise it opens in their default browser. Useful app links: maps://?saddr=Phoenix&daddr=Tucson (directions), maps://?q=Tucson, x-apple.systempreferences:com.apple.Displays-Settings.extension (also Wi-Fi: com.apple.wifi-settings-extension, Bluetooth: com.apple.BluetoothSettings, Battery: com.apple.Battery-Settings.extension, Sound: com.apple.Sound-Settings.extension), mailto:a@b.com. Folders: ~/Downloads, ~/Desktop, ~/Documents.", ["url": str, "app": str], ["url"]),
         fn("wait", "Wait for something to load (ms, max 5000). Rarely needed: the screen is re-checked after every turn.", ["ms": num]),
-        fn("draw", "Draw on the transparent layer over the screen. shape: text (x,y,text,size), arrow/line (x,y,to_x,to_y), circle (x,y,radius), rect/highlight (x,y,width,height), freehand (points). Coordinates in screenshot pixels.", [
-            "shape": ["type": "string", "enum": ["text", "arrow", "line", "circle", "rect", "highlight", "freehand"]],
+        fn("draw", "Draw by hand on a transparent layer over the screen (pen strokes in the user's handwriting font). shape: note (text; a handwritten note card — x,y optional, pinned top right if left out; width optional), text (x,y,text,size: handwritten words), arrow/line (x,y,to_x,to_y), circle (x,y,radius, or width+height for an oval), rect/highlight (x,y,width,height; highlight = marker pen), freehand (points). Or give `element` instead of coordinates. Coordinates in screen units (stated with each screenshot).", [
+            "shape": ["type": "string", "enum": ["note", "text", "arrow", "line", "circle", "rect", "highlight", "freehand"]],
             "id": ["type": "string", "description": "Optional. Reuse to replace an existing drawing."],
+            "element": ["type": "number", "description": "Best way to mark something in the elements list: its [id]. The mark is fitted to its exact outline (circle → ellipse around it, rect/highlight → box on it, arrow → points at it, with `text` as the arrow's label). No x/y needed."],
             "x": num, "y": num, "to_x": num, "to_y": num, "radius": num, "width": num, "height": num,
             "points": ["type": "array", "items": ["type": "array", "items": num]],
             "text": str, "color": ["type": "string", "description": "optional; default is Glide blue. Name (blue, red, green, yellow, white…) or #hex. Use blue unless the user asks for a colour."],
             "size": ["type": "number", "description": "font size for text, default 30"],
             "line_width": num,
         ], ["shape"]),
-        fn("find_text", "Find visible words on screen with on-device text recognition. Returns exact boxes in screenshot pixels. Use it before drawing around/next to text, or to click text that isn't in the elements list.", [
+        fn("find_text", "Find visible words on screen with on-device text recognition. Returns exact boxes in screen units. Use it before drawing around/next to text, or to click text that isn't in the elements list.", [
             "text": str,
         ], ["text"]),
         fn("remember", "Save or update one short note about the user (meanings, preferences, corrections). Call it alongside other tools, never alone.", [
