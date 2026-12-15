@@ -209,6 +209,7 @@ final class RemoteServer: ObservableObject {
             guard let self, let client else { return }
             self.clients[client.id] = nil
             Log.write("remote: \(client.deviceName) disconnected")
+            self.syncPhoneMic()
             self.updateSleepAssertion()
             let ids = self.clients.mapValues(\.deviceName)
             DispatchQueue.main.async { self.connected = ids }
@@ -272,7 +273,10 @@ final class RemoteServer: ObservableObject {
                 transcribe(pcm, fallback: fallback, client: c)
             case "stop":
                 Log.write("remote: stop from \(c.deviceName)")
-                DispatchQueue.main.async { self.agent?.haltTask() }
+                DispatchQueue.main.async { self.agent?.haltTask(hold: true) }   // stays stopped until resumed
+            case "mic":
+                c.micOn = j["on"] as? Bool ?? false
+                syncPhoneMic()
             case "confirm":
                 let ok = j["ok"] as? Bool ?? false
                 DispatchQueue.main.async { self.agent?.remoteConfirm(ok, device: c.deviceName) }
@@ -282,6 +286,12 @@ final class RemoteServer: ObservableObject {
             default: break
             }
         }
+    }
+
+    /// Only one mic listens: while any paired phone has its mic on, the Mac's mic stays quiet.
+    private func syncPhoneMic() {
+        let on = clients.values.contains { $0.micOn }
+        DispatchQueue.main.async { self.agent?.setPhoneMic(on) }
     }
 
     private func allowCommand(_ c: RemoteClient) -> Bool {
@@ -359,6 +369,7 @@ final class RemoteServer: ObservableObject {
         }()
         let hud = json(["t": "hud", "state": state, "label": m.state.label, "activity": m.activity, "reply": m.reply,
                         "heard": m.heard, "confirm": m.confirmText ?? NSNull(), "session": a.sessionActive,
+                        "hearing": m.hearing, "level": (Double(m.level) * 100).rounded() / 100, "macMic": m.micOn, "held": a.heldByStop,
                         "requestCost": max(0, m.cost - m.requestStartCost), "sessionCost": m.cost])
         let today = Spending.shared.days[Spending.key()]?.total ?? 0
         let info = json(["t": "info", "model": Settings.shared.model, "modelName": Settings.modelChoices.first { $0.id == Settings.shared.model }?.name ?? Settings.shared.model,
@@ -633,6 +644,7 @@ final class RemoteClient {
     var latencies: [Double] = []
     // audio
     var recording = false
+    var micOn = false   // this phone's mic is the one listening
     var audio = Data()
     var audioStartedAt: CFAbsoluteTime = 0
 

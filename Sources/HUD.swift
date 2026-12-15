@@ -40,6 +40,8 @@ final class HUDModel: ObservableObject {
     @Published var lastStepMs: Int = 0
     @Published var typing = false
     private(set) var heardAt = Date.distantPast
+    /// The user is talking right now (words arriving or the mic is loud): show listening, never "Thinking".
+    var hearing: Bool { micOn && (Date().timeIntervalSince(heardAt) < 1.2 || level > 0.2) }
     private(set) var replyAt = Date.distantPast
 
     /// Smoothed mic loudness 0...1 (fast attack, slow release). Read every frame by the blob,
@@ -75,10 +77,12 @@ struct HUDView: View {
         VStack(spacing: 4) {
             Blob(model: m)
                 .frame(width: 66, height: 66)
+                .opacity(m.micOn ? 1 : 0.45)
+                .saturation(m.micOn ? 1 : 0.2)
                 .contentShape(Circle())
-                .onTapGesture { m.onWantsTyping?() }
+                .onTapGesture { m.onToggleMic?() }
                 .contextMenu { menu }
-                .help("Click to type · right-click for options")
+                .help(m.micOn ? "Click to stop listening · right-click for options" : "Click to start listening · right-click for options")
             StatusPill(m: m)
                 .background(GeometryReader { g in
                     Color.clear.onAppear { m.pillFrame = g.frame(in: .named("hud")) }
@@ -129,7 +133,10 @@ struct StatusPill: View {
     }
 
     private func status(_ now: Date) -> String {
-        if m.state == .listening || m.state == .idle, m.micOn, let h = heardNow(now) { return h }
+        // Your words come first whenever you're talking, whatever Glide is doing.
+        if m.micOn, m.state != .confirming, let h = heardNow(now) { return h }
+        if m.activity.hasPrefix("Stopped") { return m.activity }
+        if !m.micOn, m.state == .listening || m.state == .idle { return "Not listening · click the cloud" }
         if m.state == .acting, !m.activity.isEmpty { return m.activity }
         if m.state == .paused { return "Paused – you have control" }
         if m.state == .listening, !m.micOn { return "Ready" }

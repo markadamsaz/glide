@@ -22,6 +22,9 @@ final class Voice: NSObject {
     private(set) var running = false
     /// Mute while Glide is speaking so it doesn't hear itself.
     var muted = false
+    /// Another mic (the paired phone) is the one listening, or listening is switched off: hear nothing here.
+    var heldOff = false
+    var isMuted: Bool { muted || heldOff }
     /// Words so far while you're still talking (stable enough to act on). Main thread.
     var onLivePartial: ((String) -> Void)?
     /// Transcribe with Whisper on OpenRouter (accurate) instead of Apple's live on-device recognizer.
@@ -66,7 +69,7 @@ final class Voice: NSObject {
             guard let self else { return }
             if self.onLevel != nil || self.useWhisper {
                 var lvl: Float = 0
-                if !self.muted, let ch = buf.floatChannelData?[0], buf.frameLength > 0 {
+                if !self.isMuted, let ch = buf.floatChannelData?[0], buf.frameLength > 0 {
                     let n = Int(buf.frameLength)
                     var sum: Float = 0
                     for i in 0..<n { sum += ch[i] * ch[i] }
@@ -75,11 +78,11 @@ final class Voice: NSObject {
                 }
                 DispatchQueue.main.async { self.onLevel?(lvl) }
                 if self.useWhisper {
-                    if self.muted { self.whisper.reset() } else { self.whisper.feed(buf, level: lvl) }
+                    if self.isMuted { self.whisper.reset() } else { self.whisper.feed(buf, level: lvl) }
                     if !self.liveApple { return }
                 }
             }
-            guard !self.muted else { return }
+            guard !self.isMuted else { return }
             self.lock.lock(); let r = self.request; self.lock.unlock()
             r?.append(buf)
         }

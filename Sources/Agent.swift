@@ -46,6 +46,18 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var confirmResolver: ((Bool) -> Void)?
     /// An OK/No was just taken from live words: its finished transcript must not count as a new request (main thread).
     private var answeredLiveUntil: CFAbsoluteTime = 0
+    /// The last finished request, so the same words heard by two mics (Mac and phone) run only once (main thread).
+    private var lastRequest: (text: String, at: CFAbsoluteTime) = ("", 0)
+    /// After Stop: hear nothing as a request until the user resumes (taps the mic/cloud, types, or says "Glide…").
+    private(set) var heldByStop = false
+    /// The paired phone's mic is on: it is the one listening, so the Mac mic stays quiet (main thread).
+    private var phoneMicOn = false
+    // Each time the user says send / submit / press enter, one message may be sent with Return (flagLock).
+    private var _sendAllowance = 0
+    var sendAllowance: Int {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _sendAllowance }
+        set { flagLock.lock(); _sendAllowance = newValue; flagLock.unlock() }
+    }
     private var approvedUntil: CFAbsoluteTime = 0
     // Commit gate: each time the user asks to save/submit/create, one commit button may be pressed (flagLock).
     private var _commitAllowance = 0
@@ -250,12 +262,30 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     /// Stops what Glide is doing right now but keeps listening.
-    func haltTask() {
+    func haltTask(hold: Bool = false) {
+        if hold { heldByStop = true; Log.write("stopped: ignoring speech until the user resumes") }
         interrupt = true
         streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
         inbox = []; livePending = nil; liveDelivered = nil; finalAfterLive = false
         tts.stopSpeaking(at: .immediate); CloudSpeaker.shared.stop()
-        m.set { $0.state = .listening; $0.reply = "Stopped"; $0.activity = "" }
+        let held = heldByStop
+        m.set { $0.state = .listening; $0.reply = ""; $0.activity = held ? "Stopped · tap the mic or say “Glide…” to go on" : "Stopped" }
+    }
+
+    /// Back to normal after Stop (a tap on the mic/cloud, typing, or "Glide…").
+    func resume(_ why: String) {
+        guard heldByStop else { return }
+        heldByStop = false
+        Log.write("resumed (\(why))")
+        m.set { $0.activity = "" }
+    }
+
+    /// The phone's mic was switched on or off: only one mic listens at a time.
+    func setPhoneMic(_ on: Bool) {
+        phoneMicOn = on
+        voice?.heldOff = on
+        Log.write("phone mic \(on ? "on: Mac mic paused" : "off: Mac mic listening")")
+        if on { resume("phone mic turned on") }
     }
 
     func stopSession() {
@@ -300,13 +330,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let v = self.voice ?? Voice()
             v.useWhisper = whisper
             // Whisper hears each pause as the end of a request, so give natural mid-sentence pauses a little more room.
-            v.silenceGap = whisper ? max(0.6, self.settings.speed.silenceGap) : self.settings.speed.silenceGap
+            // A natural pause mid-sentence is often 0.6–0.9 s: wait ~1 s so one long sentence stays one request.
+            v.silenceGap = whisper ? max(1.0, self.settings.speed.silenceGap) : max(0.9, self.settings.speed.silenceGap)
             Log.write("voice: \(whisper ? "Whisper (\(self.settings.whisperModel))" : "Apple on-device"), gap \(v.silenceGap)s")
             v.onPartial = { [weak self] t in self?.m.set { $0.heard = t } }
             v.onLevel = { [weak self] l in self?.m.push(level: l) }
             v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true) }
             v.onLivePartial = { [weak self] t in self?.livePartial(t) }
             v.onError = { [weak self] e in self?.m.set { $0.reply = e } }
+            v.heldOff = self.phoneMicOn
             self.voice = v
             v.start()
             self.m.set { $0.micOn = true }
@@ -315,8 +347,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
     private func toggleMic() {
         if voice?.running == true { voice?.stop(); settings.voiceEnabled = false; m.set { $0.micOn = false } }
-        else { settings.voiceEnabled = true; startVoice() }
+        else { settings.voiceEnabled = true; resume("mic turned on"); startVoice() }
+        Log.write("mic \(voice?.running == true || settings.voiceEnabled ? "on" : "off") from the cloud/menu")
     }
+    func toggleMicFromUI() { toggleMic() }
 
     private func userTookOver() {
         guard sessionActive, m.state == .thinking || m.state == .acting else { return }
@@ -367,7 +401,27 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             haltTask()
             return
         }
+        if heldByStop {
+            if !spoken { resume("typed a request") }
+            else if let r = t.range(of: #"^\W*(ok(ay)?\W+)?(hey\W+)?(glide|continue|resume|go on|keep going)\b\W*"#, options: [.regularExpression, .caseInsensitive]) {
+                resume("said \"\(t[r].trimmingCharacters(in: .whitespaces))\"")
+                let rest = String(t[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if rest.isEmpty { return }   // just "Glide": listening again, nothing to do yet
+            } else {
+                Log.write("ignored while stopped: \(t)")
+                return
+            }
+        }
+        // The same words heard twice (Mac mic and phone mic, or Whisper's backup request) run once.
+        let nowT = CFAbsoluteTimeGetCurrent()
+        if nowT - lastRequest.at < 12, Self.sameWords(t, lastRequest.text)
+            || Self.overlap(Self.wordSet(t), Self.wordSet(lastRequest.text)) > 0.85 && Self.wordSet(t).count >= 3 {
+            Log.write("dropped duplicate request (heard twice): \(t)")
+            return
+        }
+        lastRequest = (t, nowT)
         if spoken, dictating, finishDictation(t) { return }
+        sendAllowance = min(3, sendAllowance + Guardrails.sendRequests(in: t))
         commitAllowance = min(3, commitAllowance + Guardrails.commitRequests(in: t))
         let intent = Intent.of(t)
         noteAsk(t)
@@ -417,7 +471,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
         // The rest of an answer already taken ("go ahead" → "go ahead and send it") isn't a new request.
         if CFAbsoluteTimeGetCurrent() < answeredLiveUntil, ConfirmWords.isBareAnswer(t) { return }
-        guard sessionActive, settings.actWhileTalking, m.state != .paused else { return }
+        guard sessionActive, !heldByStop, settings.actWhileTalking, m.state != .paused else { return }
         // A question or chat ("can you hear me", "who was…") is answered once they finish, never acted on early.
         if Intent.of(t) != .task, livePending == nil, liveDelivered == nil { return }
         talkOnly = false
@@ -526,7 +580,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             trimHistory()
 
             // 2. Think, acting on each tool call the moment it has streamed in.
-            m.set { $0.state = .thinking }
+            // While they're still talking it's listening, not "Thinking": only the finished words get a real turn.
+            m.set { $0.state = stillTalking ? .listening : .thinking }
             let runner = ActionRunner(agent: self)
             ActionRunner.queue.sync { self.resetBatch() }
             let parser = SSEToolParser()
@@ -840,14 +895,18 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 p = snap.point; label0 = snap.label
             }
             var label = label0 ?? ax.labelAt(p)
+            var readOffScreen = false
             if label == nil, let img = capture.latestCGImage() {
                 // No accessibility label (web apps often have none): read the button's words off the screen,
                 // so a Send or Save button can never slip past the checks below.
                 let px = CGPoint(x: (p.x - capture.displayBounds.minX) * capture.scale, y: (p.y - capture.displayBounds.minY) * capture.scale)
                 label = TextFinder.near(px, in: img, scale: capture.scale)
+                readOffScreen = label != nil
                 if let l = label { Log.write("   click label read from screen: \"\(l)\"") }
             }
-            if !byElement, !want.isEmpty, TargetMatch.matches(target: want, label: label) == false {
+            // Only words read off the screen at that very spot are trusted here: accessibility often reports a
+            // parent (the page title) for empty fields, which would refuse a perfectly good click.
+            if !byElement, readOffScreen, !want.isEmpty, TargetMatch.matches(target: want, label: label) == false {
                 // The spot shows other words than the ones it meant: find them on screen instead of misclicking.
                 switch locateText(want, near: p) {
                 case .near(let q, let text):
@@ -978,6 +1037,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 return ("NOT typed: \(why)", false)
             }
             if let why = keyboardBlocked() { return (why, false) }
+            if text.contains("\n"), Guardrails.returnRisk() == .send {
+                // In a chat box a new line sends: never let typed text send by itself.
+                text = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+            }
             var held = ""
             if submitAfter, let why = returnGate(text: text) {
                 if why.hasPrefix("NOT ") || why.hasPrefix("The user") { return (why, true) }
@@ -1051,6 +1114,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             if let why = keyboardBlocked() { return (why, false) }
             act("Pressing \(keys)")
             Input.key(keys, repeatCount: Int(num("repeat") ?? 1))
+            // Return/Enter sent or submitted what was typed: the next text starts fresh, not "continued".
+            if ["return", "enter", "cmd+return", "cmd+enter"].contains(low.replacingOccurrences(of: " ", with: "")) { lastTyped = LastTyped() }
             if low.contains("cmd") || low.contains("ctrl") {
                 // Shortcuts often open a window or tab: give it a moment before the next keystrokes.
                 let before = capture.quietFor
@@ -1683,13 +1748,24 @@ extension Agent {
     /// nil if pressing Return here is fine. A "NOT…/The user…" string refuses; anything else is a note to add
     /// after typing without pressing Return. Runner queue.
     func returnGate(text: String?) -> String? {
-        guard !recentlyApproved else { return nil }
-        switch Guardrails.returnRisk() {
+        let risk = Guardrails.returnRisk()
+        // An earlier OK never covers sending another message: each send needs its own "send".
+        if risk != .send, recentlyApproved { return nil }
+        switch risk {
         case .none: return nil
         case .send:
             if stepIsPartial { return "NOT pressed Return: here it sends the message, and the user is still speaking." }
+            // Never send on its own: only after the user says send / submit / press enter, and then ask once first.
+            guard sendAllowance > 0 else {
+                Log.write("GUARD held Return: it would send and the user hasn't said to send")
+                return text == nil
+                    ? "NOT pressed: Return here sends the message, and the user hasn't said to send it. Leave the text in the box and wait for them to say \"send\"."
+                    : " (did NOT press Return: it would send the message, and the user hasn't said to send. Leave it in the box and wait.)"
+            }
             let what = text.map { "Send “\($0.prefix(60))”?" } ?? "Send this message?"
-            return askConfirm(what) ? nil : "The user said NO. Do not send it."
+            guard askConfirm(what) else { return "The user said NO. Do not send it." }
+            sendAllowance -= 1
+            return nil
         case .commit:
             if !stepIsPartial && commitAllowance > 0 { commitAllowance -= 1; return nil }
             Log.write("GUARD held Return in a web form field (would submit)")
@@ -1753,8 +1829,18 @@ extension Agent {
         func global(_ h: TextFinder.Hit) -> CGPoint {
             CGPoint(x: capture.displayBounds.minX + h.box.midX / capture.scale, y: capture.displayBounds.minY + h.box.midY / capture.scale)
         }
-        guard let best = hits.min(by: { hypot(global($0).x - p.x, global($0).y - p.y) < hypot(global($1).x - p.x, global($1).y - p.y) }) else { return .none }
+        // Distance to the words' box (not its centre): a click anywhere in a wide field next to its text is fine.
+        func box(_ h: TextFinder.Hit) -> CGRect {
+            CGRect(x: capture.displayBounds.minX + h.box.minX / capture.scale, y: capture.displayBounds.minY + h.box.minY / capture.scale,
+                   width: h.box.width / capture.scale, height: h.box.height / capture.scale)
+        }
+        func dist(_ h: TextFinder.Hit) -> CGFloat {
+            let r = box(h)
+            return hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY))
+        }
+        guard let best = hits.min(by: { dist($0) < dist($1) }) else { return .none }
         let q = global(best)
-        return hypot(q.x - p.x, q.y - p.y) < 160 ? .near(q, best.text) : .far(q)
+        if dist(best) < 40 { return .none }   // already on (or right next to) those words: click where it aimed
+        return dist(best) < 160 ? .near(q, best.text) : .far(q)
     }
 }

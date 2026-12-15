@@ -162,6 +162,7 @@ function openWS() {
     if (S.voice && !S.micOn) setTimeout(() => { if (S.voice && !S.micOn) micOn(true); }, 300);
     banner(null); showScreen(null); setDot();
     sendView();
+    send({ t: 'mic', on: S.micOn });
     keepAwake();
   };
   ws.onmessage = (e) => (typeof e.data === 'string' ? onText(e.data) : onFrame(e.data));
@@ -231,7 +232,7 @@ function renderHUD(h) {
   const first = S.lastReply === null;
   S.hud = h;
   updatePill();
-  $('#activity').textContent = h.state === 'acting' ? '' : (h.activity || '');
+  $('#activity').textContent = h.state === 'acting' || talking() ? '' : (h.activity || '');   // never "Thinking" while you talk
   if (!S.rec) {
     const heard = $('#heard');
     heard.classList.remove('live');
@@ -245,7 +246,9 @@ function renderHUD(h) {
     else if (!['thinking', 'acting', 'confirming'].includes(h.state) && now() - S.awaiting.at > 4000) S.awaiting = null;
   }
   if (S.awaiting && !['thinking', 'acting', 'confirming'].includes(h.state) && S.awaiting.cleared && now() - S.awaiting.at > 4000) S.awaiting = null;
-  $('#reply').textContent = S.rec || S.awaiting ? '' : (h.reply || '');
+  // Talking into the Mac's mic: same as the phone's, old reply out, wait for the new one.
+  if (h.hearing && !S.rec && !S.awaiting) S.awaiting = { old: h.reply || '', cleared: false, at: now() };
+  $('#reply').textContent = talking() || S.awaiting ? '' : (h.reply || '');
   renderWait();
   updateTalk();
   $('#m-req').textContent = money(h.requestCost || 0);
@@ -287,10 +290,11 @@ function setHint(t) {
     : S.micOn ? 'Just talk. Glide sends when you pause.' : 'Tap the cloud to talk, or type below';
 }
 function awaitReply() { S.awaiting = { old: (S.hud && S.hud.reply) || '', cleared: false, at: now() }; $('#reply').textContent = ''; renderWait(); updateTalk(); }
+function talking() { return S.rec || !!(S.hud && S.hud.hearing); }   // you're speaking (phone mic or Mac mic)
 function renderWait() {
   const busy = ['thinking', 'acting'].includes(S.hud && S.hud.state);
-  $('#wait').hidden = !(S.awaiting && !S.rec && (busy || now() - S.awaiting.at < 8000));
-  $('#bars').hidden = !S.rec;
+  $('#wait').hidden = !(S.awaiting && !talking() && (busy || now() - S.awaiting.at < 8000));
+  $('#bars').hidden = !talking();
 }
 function updateTalk() {
   const empty = !$('#heard').textContent && !$('#reply').textContent && $('#wait').hidden && $('#bars').hidden;
@@ -301,7 +305,7 @@ function updateTalk() {
 function updatePill() {
   const h = S.hud.state;
   let st, label;
-  if (S.rec) { st = 'hearing'; label = 'Listening…'; }
+  if (S.rec || S.hud.hearing) { st = 'hearing'; label = 'Listening…'; }
   else if (['thinking', 'acting', 'confirming', 'paused', 'error'].includes(h)) {
     st = h; label = h === 'acting' && S.hud.activity ? S.hud.activity : LABELS[h];
   } else if (S.micOn) { st = 'listening'; label = 'Listening'; }
@@ -694,6 +698,7 @@ function releaseMic() {
 
 function renderMic() {
   const on = S.micOn;
+  send({ t: 'mic', on });   // one mic at a time: the Mac's goes quiet while this one is on
   const label = on ? 'Turn the microphone off' : 'Turn the microphone on';
   ['#orb', '#mic-btn'].forEach((q) => {
     const el = $(q);
@@ -935,9 +940,9 @@ function frame(t) {
   const st = S.hud.state, busy = st === 'thinking' || st === 'acting';
   orbLvl += ((S.micOn ? A.level * (S.rec ? 1.4 : 0.8) : 0) - orbLvl) * 0.35;
   drawCloud(orbCv, secs, Math.min(1, orbLvl), busy, 0.6);
-  if (S.rec) {
+  if (talking()) {
     // The sound bar follows your voice: taller as you speak louder, a gentle ripple across the bars.
-    const lv = Math.min(1, A.level * 1.6);
+    const lv = Math.min(1, (S.rec ? A.level : (S.hud.level || 0) * 1.2 + 0.15) * 1.6);
     barEls.forEach((b, i) => {
       const wave = 0.55 + 0.45 * Math.sin(secs * 9 + i * 0.9);
       const shape = 1 - Math.abs(i - (barEls.length - 1) / 2) / barEls.length;

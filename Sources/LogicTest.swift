@@ -78,6 +78,14 @@ enum LogicTest {
         check(ConfirmWords.isFiller("Um") && ConfirmWords.isFiller("uh, hmm") && !ConfirmWords.isFiller("Send it to Dana"), "filler words keep the question open")
         check(ConfirmWords.isBareAnswer("Go ahead.") && !ConfirmWords.isBareAnswer("Yes and then open the next email and send that one too"), "bare answers vs. new instructions")
 
+        // Return in a chat box sends only when the user said to send.
+        let sends: [(String, Int)] = [
+            ("Can you type to Claude and say what is going on", 0), ("Type hi to Claude and send it", 1), ("send it", 1),
+            ("Tell him I'm running late", 0), ("Type it but don't send it", 0), ("press enter", 1), ("Send the first one", 1),
+            ("Write the message without sending", 0),
+        ]
+        for (t, n) in sends { check(Guardrails.sendRequests(in: t) == n, "send words in \"\(t)\" = \(n) (got \(Guardrails.sendRequests(in: t)))") }
+
         // Click targets: the words it meant vs. the words under the pointer.
         let targets: [(String, String?, Bool?)] = [
             ("Send", "→Send", true), ("Email List", "• Email List", true), ("Robert Abella", "Robert Abella", true),

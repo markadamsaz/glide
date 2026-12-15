@@ -40,6 +40,20 @@ enum Guardrails {
         #"\b(save|saving|submit|create|done|finish|finished|that's it|that's all|go ahead|update it|apply|book|schedule|register|publish|post it|confirm|add (a |an |new |another |the new )?(lead|contact|customer|task|event|item|row|record|entry|appointment|deal|job|account|it|him|her|them|this|that)|add lead)\b"#,
         options: [.caseInsensitive])
 
+    private static let sendVerbs = try! NSRegularExpression(pattern: #"\b(send|submit|post|hit enter|press enter|press return|hit return)\b"#, options: [.caseInsensitive])
+    /// How many times the user asked to send (so Return in a chat box may send once per ask).
+    static func sendRequests(in s: String) -> Int {
+        let n = sendVerbs.numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s))
+        // "don't send", "not send yet", "without sending" are the opposite.
+        if s.range(of: #"\b(don'?t|do not|not|never|without)\s+(\w+\s+)?(send|submit|post)"#, options: [.regularExpression, .caseInsensitive]) != nil { return 0 }
+        return n
+    }
+
+    /// Apps where Return in a big text area is a new line (documents, notes, code), not "send".
+    static let documentApps: Set<String> = ["com.apple.TextEdit", "com.apple.Notes", "com.apple.iWork.Pages", "com.microsoft.Word",
+        "com.apple.dt.Xcode", "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.sublimetext.4", "md.obsidian",
+        "com.apple.mail", "com.apple.iWork.Keynote", "com.apple.reminders", "com.apple.Stickies", "notion.id", "com.apple.iCal"]
+
     static func commitRequests(in s: String) -> Int {
         commitVerbs.numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s))
     }
@@ -64,7 +78,8 @@ enum Guardrails {
         if sub == "AXSearchField" || role == "AXComboBox" || words.range(of: #"search|address|url|find|filter|go to|jump|query"#, options: .regularExpression) != nil { return .none }
         if messengers.contains(bundle) && bundle != "com.apple.mail" { return .send }
         if words.range(of: #"message|reply|comment|chat|write a|tweet|post"#, options: .regularExpression) != nil { return .send }
-        if role == "AXTextArea" { return .none }   // Return is a new line
+        // A text area outside a document app (Claude, ChatGPT, web chats, Electron apps) is a chat box: Return sends.
+        if role == "AXTextArea" { return documentApps.contains(bundle) ? .none : .send }
         if role == "AXTextField" && browsers.contains(bundle) { return .commit } // Return submits the web form
         return .none
     }
