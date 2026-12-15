@@ -60,6 +60,13 @@ Glide sits at the top centre of the screen, like Skydive: a soft blue cloud with
 
 Glide hears you with **Whisper** (`openai/whisper-large-v3-turbo` on OpenRouter): it detects when you start talking, cuts the clip when you pause, and transcribes it (about 0.7–1.5 s, about $0.0001 per sentence). Whisper's usual guesses on background noise ("Thank you.") are dropped. Settings ▸ Speech recognition can switch to Apple's on-device recognizer, which is live and free but less accurate. Test without a mic: `build/Glide.app/Contents/MacOS/Glide --whisper-test some.wav`.
 
+## No phantom speech, no chatter
+
+- Whisper invents "Thank you." and tags like `*click*` / `[Music]` for typing and room noise. Glide strips those, always drops a bare "thank you / thanks for watching / bye", and only passes a clip on if Apple's on-device recognizer also heard real words at the same moment.
+- One message per request: either one `say` or the `done` summary, and nothing repeated within 45 s (enforced in code). Non-requests (thanks, okay, someone else talking) get no reply.
+- Instant local commands, no model round-trip: "stop", "cancel", "never mind", "wait" stop the current task; "stop listening" ends the session.
+- After typing, Glide reads the field back and tells the model if the text didn't land.
+
 ## Acting while you talk
 
 Like Skydive, Glide starts before you finish a sentence. Apple's on-device recognizer streams your words instantly, and as soon as they contain a complete, harmless first step ("Open Notes and…", "Go to YouTube and…"), the model does it while you keep talking. It won't type words you're still saying, and it can't send, delete, confirm or finish mid-sentence (Glide refuses those in code, not just in the prompt). When you pause, Whisper's accurate transcript arrives as "user finished speaking", and Glide does only what's left, or fixes course if the ending changed the meaning. If Whisper is slow (it sometimes takes 5–10 s on OpenRouter), a backup request goes out after 1.8 s. Turn it off in Settings ▸ "Start acting while I'm still talking".

@@ -28,6 +28,7 @@ final class Voice: NSObject {
     var useWhisper = true
     private let whisper = WhisperListener()
     private var liveApple = false
+    private var appleWordsAt = Date.distantPast   // last time the on-device recognizer heard actual words
 
     static func requestPermissions(whisper: Bool = false, _ done: @escaping (Bool) -> Void) {
         if whisper { // Whisper needs only the mic; Speech Recognition (live words while you talk) is a bonus
@@ -53,6 +54,10 @@ final class Voice: NSObject {
             whisper.onUtterance = { [weak self] t in self?.onUtterance?(t) }
             whisper.onError = { [weak self] e in self?.onError?(e) }
             whisper.livePartials = false // Whisper is too slow and uneven on OpenRouter for mid-sentence words
+            whisper.confirmSpeech = { [weak self] from, _ in
+                guard let self, self.liveApple else { return true } // no second opinion available
+                return self.appleWordsAt >= from.addingTimeInterval(-0.3)
+            }
             whisper.onEnded = { [weak self] in DispatchQueue.main.async { self?.whisperUtteranceEnded() } }
             whisper.prepare(from: fmt)
             WhisperListener.warmUp()
@@ -119,6 +124,7 @@ final class Voice: NSObject {
                     let text = result.bestTranscription.formattedString
                     if text != self.lastText {
                         self.lastText = text
+                        if !text.isEmpty { self.appleWordsAt = Date() }
                         self.onPartial?(text)
                         // Apple's newest word is still guessing; everything before it is settled enough to act on.
                         let words = text.split(whereSeparator: { $0.isWhitespace })

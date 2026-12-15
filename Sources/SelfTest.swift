@@ -38,6 +38,20 @@ enum SelfTest {
         catch { check(error.localizedDescription == "Rate limited", "error chunk throws") }
         // Key parsing
         check(Input.keyCodes["return"] == 36 && Input.keyCodes["t"] == 17, "key codes")
+        // Whisper's inventions, taken from real logs.
+        let cleanCases: [(String, String)] = [
+            ("*crickets*", ""), ("*ahem*  -", ""),
+            ("*punch*  *Tonk*  .  .  *thud*  *punch*  *Tickle*  Thank you.", "Thank you"),
+            ("sweets as in S U I T E S  Thank you.", "sweets as in S U I T E S"),
+            ("and then just click Save Lead.", "and then just click Save Lead."),
+            ("[Music] Open Safari", "Open Safari"),
+            ("Thank you.", "Thank you"), // left whole for the noise check, which always drops it
+            ("Can you thank Sarah for the email", "Can you thank Sarah for the email"),
+        ]
+        for (raw, want) in cleanCases {
+            let got = WhisperListener.clean(raw)
+            check(got == want, "whisper clean \"\(raw)\" -> \"\(got)\"")
+        }
         return ok
     }
 

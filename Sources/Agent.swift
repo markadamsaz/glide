@@ -23,6 +23,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var liveDelivered: String?           // unfinished words the model has already seen this utterance
     private var finalAfterLive = false           // the next finished request follows live words the model saw
     private var liveAt: CFAbsoluteTime = 0       // when live words were last handed over
+    // No repeating itself: one spoken message per request, and nothing said twice.
+    private var saidSinceUser: [String] = []     // messages shown since the user last spoke (main thread)
+    private var lastSaid: (text: String, at: CFAbsoluteTime) = ("", 0)
     private var _stepIsPartial = false
     /// True while the model is acting on unfinished speech: `done` and `confirm` are refused then.
     private var stepIsPartial: Bool {
@@ -179,6 +182,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         if m.state != .error { m.set { $0.state = self.settings.voiceEnabled ? .listening : .idle } }
     }
 
+    /// Stops what Glide is doing right now but keeps listening.
+    func haltTask() {
+        interrupt = true
+        streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
+        inbox = []; livePending = nil; liveDelivered = nil; finalAfterLive = false
+        tts.stopSpeaking(at: .immediate)
+        m.set { $0.state = .listening; $0.reply = "Stopped"; $0.activity = "" }
+    }
+
     func stopSession() {
         guard sessionActive else { return }
         sessionActive = false
@@ -247,6 +259,18 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             resolveConfirm(false)
             if low.range(of: #"^(no|nope|cancel|stop|don't|do not|wait|hold on)\b"#, options: .regularExpression) != nil { return }
         }
+        // Instant local commands (like Freefall's stop grammar): no model round-trip, so they work mid-action.
+        let cmd = t.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+        if spoken, ["stop listening", "goodbye glide", "bye glide", "glide stop listening"].contains(cmd) {
+            Log.write("local command: stop listening"); stopSession(); return
+        }
+        if spoken, ["stop", "stop it", "stop stop", "cancel", "cancel that", "never mind", "nevermind", "hold on",
+                    "wait", "wait wait", "that's enough", "pause", "glide stop"].contains(cmd) {
+            Log.write("local command: stop current task")
+            haltTask()
+            return
+        }
+        saidSinceUser = []
         let sawLive = liveDelivered
         livePending = nil
         liveDelivered = nil
@@ -651,8 +675,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             if let why = keyboardBlocked() { return (why, false) }
             act("Typing")
             Input.type(text, fast: speed == .fastest)
+            let check = Self.verifyTyped(text) // read it back, like Freefall's verify step
             if (a["submit"] as? Bool) == true { Input.key("return") }
-            return ("typed \(text.count) characters", false)
+            return ("typed \(text.count) characters" + check, false)
 
         case "key":
             ensureTargetFocused()
@@ -736,6 +761,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "say":
             let text = a["text"] as? String ?? ""
+            if let why = repeatReason(text) {
+                Log.write("   say skipped (\(why))")
+                return ("NOT said: \(why). Don't repeat yourself; carry on or call done with an empty summary.", false)
+            }
+            noteSaid(text)
             m.set { $0.reply = text }
             speak(text)
             return ("said it", false)
@@ -759,7 +789,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "done":
             let summary = a["summary"] as? String ?? ""
-            if !summary.isEmpty { m.set { $0.reply = summary }; speak(summary) }
+            if !summary.isEmpty {
+                if let why = repeatReason(summary) {
+                    Log.write("   done summary kept quiet (\(why))") // the pill already shows what it said
+                } else {
+                    noteSaid(summary)
+                    m.set { $0.reply = summary }
+                    speak(summary)
+                }
+            }
             return ("ok", true)
 
         default:
@@ -808,6 +846,34 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         return "drew \(shape.rawValue) id=\(id)"
     }
 
+    /// Why a message shouldn't be shown/spoken: it was already said for this request, or very recently.
+    private func repeatReason(_ text: String) -> String? {
+        let words = Self.wordSet(text)
+        guard !words.isEmpty else { return "empty" }
+        let recent = DispatchQueue.main.sync { (saidSinceUser, lastSaid) }
+        if !recent.0.isEmpty { return "you already told the user something for this request" }
+        if CFAbsoluteTimeGetCurrent() - recent.1.at < 45, Self.overlap(words, Self.wordSet(recent.1.text)) > 0.6 {
+            return "you said nearly the same thing a moment ago"
+        }
+        return nil
+    }
+
+    private func noteSaid(_ text: String) {
+        DispatchQueue.main.async {
+            self.saidSinceUser.append(text)
+            self.lastSaid = (text, CFAbsoluteTimeGetCurrent())
+        }
+    }
+
+    static func wordSet(_ s: String) -> Set<String> {
+        Set(s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count > 2 })
+    }
+
+    static func overlap(_ a: Set<String>, _ b: Set<String>) -> Double {
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        return Double(a.intersection(b).count) / Double(min(a.count, b.count))
+    }
+
     private func speak(_ text: String) {
         guard settings.speakReplies, !text.isEmpty else { return }
         DispatchQueue.main.async {
@@ -853,3 +919,29 @@ final class ActionRunner {
 extension Notification.Name {
     static let glideOpenSettings = Notification.Name("glideOpenSettings")
 }
+
+extension Agent {
+    /// Reads the focused field back after typing. Empty when the app doesn't expose its text (that's fine).
+    static func verifyTyped(_ text: String) -> String {
+        usleep(60_000)
+        let sys = AXUIElementCreateSystemWide()
+        var f: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sys, "AXFocusedUIElement" as CFString, &f) == .success, let f else { return "" }
+        let el = f as! AXUIElement
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(el, "AXRole" as CFString, &role)
+        var sub: CFTypeRef?
+        AXUIElementCopyAttributeValue(el, "AXSubrole" as CFString, &sub)
+        if (sub as? String) == "AXSecureTextField" { return "" }
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, "AXValue" as CFString, &v) == .success, let value = v as? String else { return "" }
+        func norm(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
+        let want = norm(text), have = norm(value)
+        guard !want.isEmpty, want.count <= 2000 else { return "" }
+        if have.contains(want) { return " (checked: it's in the field)" }
+        let shown = value.count > 80 ? String(value.suffix(80)) : value
+        Log.write("   type check FAILED: field shows \"\(shown)\"")
+        return ". WARNING: the focused field now shows \"\(shown)\", which doesn't contain what you typed. Look and fix it."
+    }
+}
+

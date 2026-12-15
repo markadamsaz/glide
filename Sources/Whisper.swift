@@ -5,6 +5,9 @@ import Foundation
 /// Whisper on OpenRouter. Fed from the audio tap (one thread); results arrive on the main thread, in order.
 final class WhisperListener {
     var onUtterance: ((String) -> Void)?
+    /// Asked before an utterance is passed on: was there real speech between these times? (main thread)
+    /// Glide answers with Apple's on-device recognizer, which ignores typing and clicks.
+    var confirmSpeech: ((Date, Date) -> Bool)?
     var onError: ((String) -> Void)?
     /// While you are still talking: the words so far that Whisper has agreed on twice (main thread).
     /// Lets Glide start on the first part of a request before you finish the sentence.
@@ -29,6 +32,7 @@ final class WhisperListener {
     private var clip: [Int16] = []
     private var speechSeconds: Double = 0
     private var lastSpeech = Date.distantPast
+    private var utteranceStart = Date()
     private var lastTask: Task<Void, Never>?
 
     // Live partials. Touched from the audio thread and from request completions, so behind a lock.
@@ -65,6 +69,7 @@ final class WhisperListener {
             if loudRun >= 3 { // ~60 ms of voice: an utterance has started
                 plock.lock(); utteranceID += 1; prevHyp = []; committed = 0; lastPartialAt = Date(); plock.unlock()
                 inSpeech = true
+                utteranceStart = Date()
                 clip = preroll
                 preroll = []
                 speechSeconds = 0
@@ -81,7 +86,7 @@ final class WhisperListener {
             plock.lock(); utteranceID += 1; plock.unlock() // late partials for this utterance are now stale
             reset()
             onEnded?()
-            if spoken >= 0.25 { transcribe(audio, spoken: spoken) }
+            if spoken >= 0.25 { transcribe(audio, spoken: spoken, from: utteranceStart, to: Date()) }
             return
         }
         maybePartial()
@@ -148,7 +153,7 @@ final class WhisperListener {
         return Array(UnsafeBufferPointer(start: p, count: Int(out.frameLength)))
     }
 
-    private func transcribe(_ samples: [Int16], spoken: Double) {
+    private func transcribe(_ samples: [Int16], spoken: Double, from: Date = .distantPast, to: Date = .distantFuture) {
         let wav = Self.wav(samples)
         let seconds = Double(samples.count) / 16000
         let prev = lastTask
@@ -162,9 +167,16 @@ final class WhisperListener {
             await MainActor.run {
                 guard let self = listener else { return }
                 switch result {
-                case .success(let text):
-                    Log.write(String(format: "whisper: %.1fs clip (%.1fs voice) -> %d ms: %@", seconds, spoken, ms, text))
-                    if !text.isEmpty, !Self.isNoise(text, spoken: spoken) { self.onUtterance?(text) }
+                case .success(let raw):
+                    let text = Self.clean(raw)
+                    Log.write(String(format: "whisper: %.1fs clip (%.1fs voice) -> %d ms: %@%@", seconds, spoken, ms, raw,
+                                     text == raw ? "" : "  => \"\(text)\""))
+                    if text.isEmpty || Self.isNoise(text, spoken: spoken) { Log.write("whisper: dropped as noise"); return }
+                    if let ok = self.confirmSpeech, !ok(from, to) {
+                        Log.write("whisper: dropped, on-device recognizer heard no words then (typing/clicks/background)")
+                        return
+                    }
+                    self.onUtterance?(text)
                 case .failure(let e):
                     Log.write("whisper error: \(e.localizedDescription)")
                     self.onError?("Whisper: \(e.localizedDescription)")
@@ -173,13 +185,34 @@ final class WhisperListener {
         }
     }
 
+    /// Removes what Whisper invents for non-speech: sound tags like *click* [music] (applause) ♪,
+    /// and the "Thank you." / "Thanks for watching!" it likes to tack onto the end of a clip.
+    static func clean(_ raw: String) -> String {
+        var t = raw
+        for p in [#"\*[^*]{0,40}\*"#, #"\[[^\]]{0,40}\]"#, #"\((?:[^)]{0,30})\)"#, "[♪♫]+"] {
+            t = t.replacingOccurrences(of: p, with: " ", options: .regularExpression)
+        }
+        let tail = #"(?i)[\s,.!-]*(thank you( (so|very) much)?|thanks( for watching)?|thank you for watching|please subscribe|bye( bye)?)[\s.!]*$"#
+        let before = t
+        t = t.replacingOccurrences(of: tail, with: "", options: .regularExpression)
+        if t.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).isEmpty {
+            t = before.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) // only "thank you" left: isNoise drops it
+        } // the whole thing was "thank you": let isNoise decide
+        t = t.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        t = t.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-–—")))
+        return t.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)).isEmpty ? "" : t
+    }
+
     /// Whisper's well-known guesses on breath, clicks and room noise.
     private static func isNoise(_ text: String, spoken: Double) -> Bool {
         let t = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
         if t.isEmpty { return true }
         let junk: Set<String> = ["you", "thank you", "thanks", "thank you very much", "thanks for watching",
                                  "thank you for watching", "bye", "bye bye", "okay", "uh", "um", "hmm", "so"]
-        return spoken < 1.2 && junk.contains(t)
+        // Whisper says "Thank you." for long stretches of typing too, so these never pass on their own.
+        let always: Set<String> = ["thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching",
+                                   "thank you for watching", "you", "bye", "bye bye", "please subscribe"]
+        return always.contains(t) || (spoken < 1.2 && junk.contains(t))
     }
 
     private static let session: URLSession = {
