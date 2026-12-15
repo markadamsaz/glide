@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import IOKit.pwr_mgt
 
 /// The brain: watches the screen, listens, and drives the computer through OpenRouter.
 final class Agent: NSObject, AVSpeechSynthesizerDelegate {
@@ -15,6 +16,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var voice: Voice?
 
     private(set) var sessionActive = false
+    /// Keeps the display (and so the Mac) awake while a session is on; released when it ends.
+    private var displayAssertion: IOPMAssertionID = 0
     private var history: [[String: Any]] = []
     private var requests: [String] = []          // everything the user asked this session
     private var inbox: [String] = []             // main thread only
@@ -213,6 +216,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func startSession() {
         guard !sessionActive else { hud.show(); return }
         sessionActive = true
+        keepDisplayAwake(true)
         Input.onGlide = { [weak self] d in self?.overlay.glow(for: d + 0.35) }
         Log.write("session start model=\(settings.model) speed=\(settings.speed.rawValue) ax=\(AXScanner.hasPermission) screen=\(ScreenCapture.hasPermission) key=\(!settings.apiKey.isEmpty)")
         history = []; requests = []; inbox = []
@@ -257,6 +261,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func stopSession() {
         guard sessionActive else { return }
         sessionActive = false
+        keepDisplayAwake(false)
         interrupt = true
         streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
         resolveConfirm(false)
@@ -267,6 +272,21 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         hud.hide()
         Task { await capture.stop() }
         m.set { $0.state = .idle; $0.confirmText = nil }
+    }
+
+    /// While Glide is on, the screen never dims or sleeps (it has to keep seeing it). Off again when Glide stops.
+    private func keepDisplayAwake(_ on: Bool) {
+        if on, displayAssertion == 0 {
+            let r = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                                                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                                "Glide is active and watching the screen" as CFString, &displayAssertion)
+            Log.write(r == kIOReturnSuccess ? "screen kept awake while Glide is on" : "couldn't keep the screen awake (\(r))")
+            if r != kIOReturnSuccess { displayAssertion = 0 }
+        } else if !on, displayAssertion != 0 {
+            IOPMAssertionRelease(displayAssertion)
+            displayAssertion = 0
+            Log.write("screen may sleep again")
+        }
     }
 
     private func startVoice() {

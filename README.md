@@ -21,6 +21,7 @@ open ~/Applications/Glide.app
 | Talk | Just speak. Glide starts as soon as you pause, and you can keep talking while it works |
 | Type | The text box in the bar |
 | Stop instantly | **Esc Esc** or the red stop button |
+| Screen stays on | While Glide is on, your Mac's display never dims or sleeps. It can sleep again once you stop Glide |
 | Take over | Move your mouse. Glide pauses until you say or type something |
 | Speed | **Default** / **Fastest** toggle in the bar |
 | Approvals | Before sending, deleting, posting, buying or paying, Glide asks first. Say "yes" / "go ahead", click **Go ahead**, or press **⌘↩**. A plain Return never approves. Glide checks Send/Delete/Pay-type buttons itself, even if the model forgets to ask |
