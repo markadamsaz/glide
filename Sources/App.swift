@@ -58,6 +58,7 @@ struct SettingsView: View {
                     Text(String(format: "%.2g×", s.mouseSpeed)).monospacedDigit().frame(width: 40)
                 }
                 Toggle("Listen to my voice", isOn: $s.voiceEnabled)
+                Toggle("Start acting while I'm still talking", isOn: $s.actWhileTalking)
                 Picker("Speech recognition", selection: $s.speechEngine) {
                     Text("Whisper (accurate, ~1 s)").tag("whisper")
                     Text("Apple on-device (live, free)").tag("apple")
@@ -140,7 +141,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty, let self else { return }
             if !self.agent.sessionActive { self.agent.startSession() }
-            self.agent.userInput(t, spoken: false)
+            // Test lines: "~words" = live words while still talking, "!words" = finished spoken request.
+            for line in t.split(separator: "\n").map(String.init) {
+                if line.hasPrefix("~") { self.agent.livePartial(String(line.dropFirst())) }
+                else if line.hasPrefix("!") { self.agent.userInput(String(line.dropFirst()), spoken: true) }
+                else { self.agent.userInput(line, spoken: false) }
+            }
         }
     }
 

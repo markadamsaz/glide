@@ -6,7 +6,15 @@ import Foundation
 final class WhisperListener {
     var onUtterance: ((String) -> Void)?
     var onError: ((String) -> Void)?
+    /// While you are still talking: the words so far that Whisper has agreed on twice (main thread).
+    /// Lets Glide start on the first part of a request before you finish the sentence.
+    var onPartial: ((String) -> Void)?
+    var livePartials = true
+    /// Called (audio thread) the moment an utterance is cut, before it is transcribed.
+    var onEnded: (() -> Void)?
     var silenceGap: Double = 0.6
+    /// How often to re-transcribe the clip so far while you talk (one request in flight at a time).
+    var partialEvery: Double = 0.45
 
     static let defaultModel = "openai/whisper-large-v3-turbo"
 
@@ -22,6 +30,14 @@ final class WhisperListener {
     private var speechSeconds: Double = 0
     private var lastSpeech = Date.distantPast
     private var lastTask: Task<Void, Never>?
+
+    // Live partials. Touched from the audio thread and from request completions, so behind a lock.
+    private let plock = NSLock()
+    private var utteranceID = 0
+    private var partialInFlight = false
+    private var lastPartialAt = Date.distantPast
+    private var prevHyp: [String] = []
+    private var committed = 0
 
     func prepare(from fmt: AVAudioFormat) {
         converter = AVAudioConverter(from: fmt, to: outFmt)
@@ -47,6 +63,7 @@ final class WhisperListener {
             if preroll.count > 6400 { preroll.removeFirst(preroll.count - 6400) } // keep 0.4 s before you start
             loudRun = loud ? loudRun + 1 : 0
             if loudRun >= 3 { // ~60 ms of voice: an utterance has started
+                plock.lock(); utteranceID += 1; prevHyp = []; committed = 0; lastPartialAt = Date(); plock.unlock()
                 inSpeech = true
                 clip = preroll
                 preroll = []
@@ -61,9 +78,58 @@ final class WhisperListener {
         let quiet = Date().timeIntervalSince(lastSpeech)
         if quiet >= silenceGap || Double(clip.count) / 16000 > 25 {
             let audio = clip, spoken = speechSeconds
+            plock.lock(); utteranceID += 1; plock.unlock() // late partials for this utterance are now stale
             reset()
+            onEnded?()
             if spoken >= 0.25 { transcribe(audio, spoken: spoken) }
+            return
         }
+        maybePartial()
+    }
+
+    /// Re-transcribe what you've said so far, if it's time and nothing is already in flight.
+    private func maybePartial() {
+        guard livePartials, onPartial != nil, speechSeconds >= 0.5, clip.count >= 12800 else { return } // ≥0.8 s
+        plock.lock()
+        guard !partialInFlight, Date().timeIntervalSince(lastPartialAt) >= partialEvery else { plock.unlock(); return }
+        partialInFlight = true
+        lastPartialAt = Date()
+        let id = utteranceID
+        plock.unlock()
+        let wav = Self.wav(clip)
+        let secs = Double(clip.count) / 16000
+        Task { [weak self] in
+            let started = Date()
+            let text = try? await Self.request(wav: wav)
+            guard let self else { return }
+            let stable = self.settlePartial(id: id, text: text)
+            guard let text else { return }
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            Log.write(String(format: "whisper partial: %.1fs -> %d ms: %@  | stable: %@", secs, ms, text, stable ?? "–"))
+            if let stable { await MainActor.run { self.onPartial?(stable) } }
+        }
+    }
+
+    private func settlePartial(id: Int, text: String?) -> String? {
+        plock.lock(); defer { plock.unlock() }
+        partialInFlight = false
+        guard id == utteranceID, let text, !text.isEmpty else { return nil }
+        return agree(text)
+    }
+
+    /// LocalAgreement: a word is final once two transcriptions in a row agree on everything up to it.
+    /// Returns the newly longer stable prefix, or nil if nothing new is stable. Call with plock held.
+    private func agree(_ text: String) -> String? {
+        let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        func norm(_ w: String) -> String { w.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+        var n = 0
+        while n < min(words.count, prevHyp.count), norm(words[n]) == norm(prevHyp[n]) { n += 1 }
+        prevHyp = words
+        guard n > committed else { return nil }
+        committed = n
+        var out = words.prefix(n).joined(separator: " ")
+        while let last = out.last, ",;:".contains(last) { out.removeLast() }
+        return out
     }
 
     private func to16k(_ buf: AVAudioPCMBuffer) -> [Int16] {
@@ -89,7 +155,7 @@ final class WhisperListener {
         lastTask = Task { [weak self] in
             let started = Date()
             let result: Result<String, Error>
-            do { result = .success(try await Self.request(wav: wav)) } catch { result = .failure(error) }
+            do { result = .success(try await Self.hedged(wav: wav)) } catch { result = .failure(error) }
             _ = await prev?.value // hand results over in the order you spoke
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             let listener = self
@@ -147,6 +213,26 @@ final class WhisperListener {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// OpenRouter's Whisper is usually ~0.7 s but sometimes takes 5–10 s. If the first try is slow,
+    /// fire a second identical request and take whichever answers first.
+    static func hedged(wav: Data, after: Double = 1.8) async throws -> String {
+        try await withThrowingTaskGroup(of: String.self) { g in
+            g.addTask { try await request(wav: wav) }
+            g.addTask {
+                try await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
+                Log.write("whisper: slow, sent a backup request")
+                return try await request(wav: wav)
+            }
+            var lastError: Error?
+            for _ in 0..<2 {
+                do {
+                    if let text = try await g.next() { g.cancelAll(); return text }
+                } catch is CancellationError { continue } catch { lastError = error }
+            }
+            throw lastError ?? CancellationError()
+        }
+    }
+
     /// Opens the HTTPS connection early so the first utterance doesn't pay for the handshake.
     static func warmUp() {
         var req = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models?limit=1")!)
@@ -178,6 +264,7 @@ extension WhisperListener {
         var heard: [String] = []
         l.onUtterance = { heard.append($0); print("HEARD: \($0)") }
         l.onError = { print("ERROR: \($0)") }
+        l.onPartial = { _ in } // partials are logged as they settle
         l.prepare(from: fmt)
         func level(_ b: AVAudioPCMBuffer) -> Float {
             guard let ch = b.floatChannelData?[0], b.frameLength > 0 else { return 0 }

@@ -7,7 +7,7 @@ enum Log {
     private static let url: URL = {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let u = dir.appendingPathComponent("Glide.log")
+        let u = dir.appendingPathComponent(ProcessInfo.processInfo.environment["GLIDE_LOG_NAME"] ?? "Glide.log") // tests can log elsewhere
         // Start fresh when it gets big.
         if let size = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? Int, size > 5_000_000 {
             try? FileManager.default.removeItem(at: u)

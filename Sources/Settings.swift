@@ -45,6 +45,8 @@ final class Settings: ObservableObject {
     /// "whisper" (OpenRouter, accurate) or "apple" (on-device, live, a little faster).
     @Published var speechEngine: String { didSet { d.set(speechEngine, forKey: "speechEngine") } }
     @Published var whisperModel: String { didSet { d.set(whisperModel, forKey: "whisperModel") } }
+    /// Start on the clear first part of a spoken request before you finish the sentence (like Skydive).
+    @Published var actWhileTalking: Bool { didSet { d.set(actWhileTalking, forKey: "actWhileTalking") } }
 
     private init() {
         model = d.string(forKey: "model") ?? "anthropic/claude-haiku-5.5"
@@ -55,6 +57,7 @@ final class Settings: ObservableObject {
         apiKey = Self.loadKey()
         speechEngine = d.string(forKey: "speechEngine") ?? "whisper"
         whisperModel = d.string(forKey: "whisperModel") ?? WhisperListener.defaultModel
+        actWhileTalking = d.object(forKey: "actWhileTalking") as? Bool ?? true
     }
 
     static var supportDir: URL {

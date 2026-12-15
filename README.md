@@ -60,6 +60,12 @@ Glide sits at the top centre of the screen, like Skydive: a soft blue cloud with
 
 Glide hears you with **Whisper** (`openai/whisper-large-v3-turbo` on OpenRouter): it detects when you start talking, cuts the clip when you pause, and transcribes it (about 0.7–1.5 s, about $0.0001 per sentence). Whisper's usual guesses on background noise ("Thank you.") are dropped. Settings ▸ Speech recognition can switch to Apple's on-device recognizer, which is live and free but less accurate. Test without a mic: `build/Glide.app/Contents/MacOS/Glide --whisper-test some.wav`.
 
+## Acting while you talk
+
+Like Skydive, Glide starts before you finish a sentence. Apple's on-device recognizer streams your words instantly, and as soon as they contain a complete, harmless first step ("Open Notes and…", "Go to YouTube and…"), the model does it while you keep talking. It won't type words you're still saying, and it can't send, delete, confirm or finish mid-sentence (Glide refuses those in code, not just in the prompt). When you pause, Whisper's accurate transcript arrives as "user finished speaking", and Glide does only what's left, or fixes course if the ending changed the meaning. If Whisper is slow (it sometimes takes 5–10 s on OpenRouter), a backup request goes out after 1.8 s. Turn it off in Settings ▸ "Start acting while I'm still talking".
+
+Testing: `Glide --dump-prompt` prints the system prompt and tools for offline model tests. With `--dev-inbox`, inbox lines starting with `~` are live words and lines starting with `!` are finished speech.
+
 ## Memory
 
 Glide keeps up to 40 one-line notes about what you mean ("'my scratchpad' = the Glide test note in Notes", preferences, corrections) in `~/Library/Application Support/Glide/memory.json`. It saves them in the same step it's already taking, so learning costs no extra time. See or delete them in Settings ▸ Memory.

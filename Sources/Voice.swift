@@ -22,13 +22,18 @@ final class Voice: NSObject {
     private(set) var running = false
     /// Mute while Glide is speaking so it doesn't hear itself.
     var muted = false
+    /// Words so far while you're still talking (stable enough to act on). Main thread.
+    var onLivePartial: ((String) -> Void)?
     /// Transcribe with Whisper on OpenRouter (accurate) instead of Apple's live on-device recognizer.
     var useWhisper = true
     private let whisper = WhisperListener()
+    private var liveApple = false
 
     static func requestPermissions(whisper: Bool = false, _ done: @escaping (Bool) -> Void) {
-        if whisper { // Whisper only needs the microphone
-            AVCaptureDevice.requestAccess(for: .audio) { mic in DispatchQueue.main.async { done(mic) } }
+        if whisper { // Whisper needs only the mic; Speech Recognition (live words while you talk) is a bonus
+            SFSpeechRecognizer.requestAuthorization { _ in
+                AVCaptureDevice.requestAccess(for: .audio) { mic in DispatchQueue.main.async { done(mic) } }
+            }
             return
         }
         SFSpeechRecognizer.requestAuthorization { st in
@@ -47,6 +52,8 @@ final class Voice: NSObject {
             whisper.silenceGap = silenceGap
             whisper.onUtterance = { [weak self] t in self?.onUtterance?(t) }
             whisper.onError = { [weak self] e in self?.onError?(e) }
+            whisper.livePartials = false // Whisper is too slow and uneven on OpenRouter for mid-sentence words
+            whisper.onEnded = { [weak self] in DispatchQueue.main.async { self?.whisperUtteranceEnded() } }
             whisper.prepare(from: fmt)
             WhisperListener.warmUp()
         }
@@ -64,7 +71,7 @@ final class Voice: NSObject {
                 DispatchQueue.main.async { self.onLevel?(lvl) }
                 if self.useWhisper {
                     if self.muted { self.whisper.reset() } else { self.whisper.feed(buf, level: lvl) }
-                    return
+                    if !self.liveApple { return }
                 }
             }
             guard !self.muted else { return }
@@ -74,7 +81,11 @@ final class Voice: NSObject {
         engine.prepare()
         do { try engine.start() } catch { onError?("Mic failed: \(error.localizedDescription)"); return }
         running = true
-        if !useWhisper { beginRecognition() }
+        // With Whisper, Apple's on-device recognizer still runs alongside: it's instant, so its words drive
+        // acting while you talk; Whisper's transcript is what counts once you pause.
+        liveApple = useWhisper && SFSpeechRecognizer.authorizationStatus() == .authorized && recognizer.isAvailable
+        if !useWhisper || liveApple { beginRecognition() }
+        Log.write("voice: live words while talking \(useWhisper ? (liveApple ? "on (Apple on-device)" : "off (no Speech Recognition permission)") : "on")")
     }
 
     func stop() {
@@ -109,6 +120,9 @@ final class Voice: NSObject {
                     if text != self.lastText {
                         self.lastText = text
                         self.onPartial?(text)
+                        // Apple's newest word is still guessing; everything before it is settled enough to act on.
+                        let words = text.split(whereSeparator: { $0.isWhitespace })
+                        if words.count >= 3 { self.onLivePartial?(words.dropLast().joined(separator: " ")) }
                         self.scheduleFinish()
                     }
                     if result.isFinal { self.finish() }
@@ -141,6 +155,16 @@ final class Voice: NSObject {
                 }
             } else { beginRecognition() }
         }
-        if !text.isEmpty { onUtterance?(text) }
+        if !text.isEmpty, !useWhisper { onUtterance?(text) } // with Whisper, Whisper delivers the finished words
+    }
+
+    /// Whisper decided you stopped talking: start a fresh Apple session so its leftovers can't leak into the next request.
+    private func whisperUtteranceEnded() {
+        guard liveApple, running else { return }
+        debounce?.cancel()
+        lock.lock()
+        request?.endAudio(); task?.cancel(); request = nil; task = nil
+        lock.unlock()
+        beginRecognition()
     }
 }

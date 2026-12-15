@@ -2,6 +2,11 @@ import AppKit
 
 let args = CommandLine.arguments
 
+if args.contains("--dump-prompt") { // for offline model-behaviour tests
+    let obj: [String: Any] = ["system": Prompt.system, "tools": Prompt.tools]
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: obj))
+    exit(0)
+}
 if args.contains("--parse-test") {
     exit(SelfTest.parser() ? 0 : 1)
 }

@@ -18,6 +18,17 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var history: [[String: Any]] = []
     private var requests: [String] = []          // everything the user asked this session
     private var inbox: [String] = []             // main thread only
+    // Acting while the user is still talking (main thread only, except stepIsPartial).
+    private var livePending: String?             // newest unfinished words, not yet shown to the model
+    private var liveDelivered: String?           // unfinished words the model has already seen this utterance
+    private var finalAfterLive = false           // the next finished request follows live words the model saw
+    private var liveAt: CFAbsoluteTime = 0       // when live words were last handed over
+    private var _stepIsPartial = false
+    /// True while the model is acting on unfinished speech: `done` and `confirm` are refused then.
+    private var stepIsPartial: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _stepIsPartial }
+        set { flagLock.lock(); _stepIsPartial = newValue; flagLock.unlock() }
+    }
     private var loopTask: Task<Void, Never>?
     private var streamTask: Task<Void, Error>?
     private let flagLock = NSLock()
@@ -199,6 +210,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             v.onPartial = { [weak self] t in self?.m.set { $0.heard = t } }
             v.onLevel = { [weak self] l in self?.m.push(level: l) }
             v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true) }
+            v.onLivePartial = { [weak self] t in self?.livePartial(t) }
             v.onError = { [weak self] e in self?.m.set { $0.reply = e } }
             self.voice = v
             v.start()
@@ -235,9 +247,20 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             resolveConfirm(false)
             if low.range(of: #"^(no|nope|cancel|stop|don't|do not|wait|hold on)\b"#, options: .regularExpression) != nil { return }
         }
+        let sawLive = liveDelivered
+        livePending = nil
+        liveDelivered = nil
+        if spoken, let seen = sawLive {
+            finalAfterLive = true
+            Log.write("finished speaking (model already saw: \(seen))")
+        }
         inbox.append(t)
         requests.append(t)
         if !spoken { DispatchQueue.main.async { self.hud.panel.resignKey(); NSApp.deactivate(); self.targetApp?.activate() } }
+        if let seen = sawLive, Self.sameWords(seen, t), loopTask != nil {
+            // Nothing new since the live words it's already acting on: let it carry on uninterrupted.
+            return
+        }
         if loopTask != nil {
             // New words while working: drop whatever the model was about to do and re-plan with them.
             interrupt = true
@@ -245,6 +268,28 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         } else {
             startLoop()
         }
+    }
+
+    /// Words so far while the user is still talking. The model may start on a clearly complete first part
+    /// (open an app, go to a site) without waiting for the sentence to end. Never interrupts a step in progress.
+    func livePartial(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard sessionActive, settings.actWhileTalking, confirmResolver == nil, m.state != .paused else { return }
+        let words = t.split(whereSeparator: { $0.isWhitespace })
+        guard words.count >= 2 else { return }
+        // Only bother the model when at least two more words have settled than it has already seen.
+        let seen = (livePending ?? liveDelivered)?.split(whereSeparator: { $0.isWhitespace }).count ?? 0
+        guard words.count >= seen + 2 || seen == 0 else { return }
+        livePending = t
+        Log.write("user (still speaking): \(t)")
+        if loopTask == nil { startLoop() }
+    }
+
+    static func sameWords(_ a: String, _ b: String) -> Bool {
+        func n(_ s: String) -> [String] {
+            s.lowercased().split(whereSeparator: { $0.isWhitespace }).map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }
+        }
+        return n(a) == n(b)
     }
 
     private func resolveConfirm(_ ok: Bool) {
@@ -266,7 +311,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 if self.sessionActive && self.m.state != .paused && self.m.state != .error {
                     self.m.set { $0.state = self.voice?.running == true ? .listening : .idle; $0.activity = "" }
                 }
-                if self.sessionActive && !self.inbox.isEmpty { self.startLoop() } // words that arrived as it ended
+                if self.sessionActive && (!self.inbox.isEmpty || self.livePending != nil) { self.startLoop() } // words that arrived as it ended
             }
         }
     }
@@ -275,20 +320,40 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         var steps = 0
         var retriedPlain = false
         while sessionActive, !Task.isCancelled {
-            let (newWords, wasTakeover, asked) = await MainActor.run { () -> ([String], Bool, [String]) in
+            let (newWords, wasTakeover, asked, live, afterLive, stillTalking) = await MainActor.run { () -> ([String], Bool, [String], String?, Bool, Bool) in
                 let w = self.inbox; self.inbox = []
                 let t = self.tookOver; self.tookOver = false
                 self.interrupt = false
-                return (w, t, self.requests)
+                var l: String? = nil
+                if w.isEmpty, let p = self.livePending { l = p; self.liveDelivered = p; self.liveAt = CFAbsoluteTimeGetCurrent() }
+                self.livePending = nil
+                // If the finished words never come (noise, error), stop treating them as unfinished after 10 s.
+                if self.liveDelivered != nil, CFAbsoluteTimeGetCurrent() - self.liveAt > 10 { self.liveDelivered = nil }
+                let stillTalking = w.isEmpty && self.liveDelivered != nil
+                let a = !w.isEmpty && self.finalAfterLive
+                if !w.isEmpty { self.finalAfterLive = false }
+                return (w, t, self.requests + (self.liveDelivered.map { ["(still speaking) " + $0] } ?? []), l, a, stillTalking)
             }
-            if steps == 0 && newWords.isEmpty { return }
+            if steps == 0 && newWords.isEmpty && live == nil { return }
+            stepIsPartial = stillTalking
             let speed = settings.speed
 
             // 1. Look.
             let obs = observe(speed: speed, asked: asked)
             var text = ""
             if wasTakeover { text += "(The user grabbed the mouse for a moment, so things may have changed.)\n" }
-            if !newWords.isEmpty { text += "USER SAID: \(newWords.joined(separator: " … "))\n\n" }
+            if !newWords.isEmpty {
+                if afterLive {
+                    text += "USER FINISHED SPEAKING. Whole request: \(newWords.joined(separator: " … "))\n"
+                    text += "(You already saw the start of this while they were talking and may have acted on it. Don't redo anything already done; do what's left.)\n\n"
+                } else {
+                    text += "USER SAID: \(newWords.joined(separator: " … "))\n\n"
+                }
+            } else if let live {
+                text += "USER IS STILL SPEAKING (unfinished, more words are coming and these may still change): \(live)\n\n"
+            } else if stillTalking {
+                text += "(The user is still speaking; no new words yet. Only continue harmless first steps, otherwise wait.)\n\n"
+            }
             text += obs.text
             var content: [[String: Any]] = [["type": "text", "text": text]]
             if let jpg = obs.jpeg {
@@ -310,7 +375,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 if firstAt == 0 { firstAt = CFAbsoluteTimeGetCurrent() }
                 replyBuf += chunk
                 let shown = replyBuf
-                self?.m.set { $0.reply = shown }
+                if self?.stepIsPartial != true { self?.m.set { $0.reply = shown } } // stay quiet while they talk
             }
             parser.onToolCall = { call in
                 if firstAt == 0 { firstAt = CFAbsoluteTimeGetCurrent() }
@@ -345,7 +410,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 }
             }
             if res.cost > 0 { m.set { $0.cost += res.cost } }
-            if !res.text.isEmpty && res.toolCalls.isEmpty { speak(res.text) }
+            if !res.text.isEmpty && res.toolCalls.isEmpty && !stepIsPartial { speak(res.text) }
 
             if let failure, !(failure is CancellationError), (failure as? URLError)?.code != .cancelled {
                 let msg = failure.localizedDescription
@@ -361,7 +426,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             if !sessionActive { return }
             let paused = await MainActor.run { self.m.state == .paused }
             if paused { return }
-            let pendingWords = await MainActor.run { !self.inbox.isEmpty }
+            let pendingWords = await MainActor.run { !self.inbox.isEmpty || self.livePending != nil }
             if (runner.finished || res.toolCalls.isEmpty) && !pendingWords { return }
 
             steps += 1
@@ -520,6 +585,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             guard let (p, label0) = target() else { return ("error: give element or x,y", false) }
             let label = label0 ?? ax.labelAt(p)
             if isSensitive(label) && !recentlyApproved {
+                if stepIsPartial {
+                    Log.write("refused mid-sentence: click “\(label ?? "")”")
+                    return ("NOT clicked: \"\(label ?? "")\" needs the user's OK, and they are still speaking. Wait until they finish.", true)
+                }
                 if !askConfirm("Click “\(label ?? "this")”?") { return ("The user said NO to clicking \"\(label ?? "")\". Do not do it; ask what they want instead.", true) }
             }
             if shouldSkip { return ("skipped: interrupted by the user", false) }
@@ -590,6 +659,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let keys = a["keys"] as? String ?? ""
             let low = keys.lowercased()
             if (low.contains("cmd") || low.contains("ctrl")) && (low.hasSuffix("return") || low.hasSuffix("enter")) && !recentlyApproved {
+                if stepIsPartial {
+                    Log.write("refused mid-sentence: \(keys)")
+                    return ("NOT pressed: \(keys) often sends, and the user is still speaking. Wait until they finish.", true)
+                }
                 if !askConfirm("Press \(keys) (this often sends)?") { return ("The user said NO. Do not send.", true) }
             }
             if let why = keyboardBlocked() { return (why, false) }
@@ -673,6 +746,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "forget":
             return (Memory.shared.forget((a["id"] as? NSNumber)?.intValue ?? -1), false)
+
+        case "confirm" where stepIsPartial:
+            return ("not yet: the user is still speaking. Wait until they finish before asking.", true)
+
+        case "done" where stepIsPartial:
+            return ("ignored: the user is still speaking, so the request isn't complete yet. Wait for the rest.", true)
 
         case "confirm":
             let what = a["action"] as? String ?? "Continue?"

@@ -23,6 +23,15 @@ enum Prompt {
     - "USER SAID:" is live speech. Speech recognition can mishear words: use the screen to work out what they meant.
     - People near the user may be talking to each other. If the words clearly aren't meant for you \
     (side conversation, thinking out loud, talking about you), do nothing: reply with no tool calls and no text.
+    - "USER IS STILL SPEAKING" is live, unfinished speech. Be fast like a person who starts moving before you finish \
+    talking: if the words so far already contain a complete first step that more words can't change and that is \
+    harmless — opening an app or website, switching to a window or tab, opening a menu or a new blank document, \
+    clicking a clearly named navigation button — do it now. Do NOT type or search for words they are still saying \
+    (the end of a name, query or message may change), don't guess what comes next, and never send, delete, buy, \
+    confirm or call `done` while they are speaking. If nothing is clearly safe yet, reply with no tools and no text: \
+    just wait for more words.
+    - "USER FINISHED SPEAKING" gives the whole request. Look at what you already did for the unfinished version, \
+    don't repeat it, and do the rest. If the finished words changed the meaning, undo or fix what you started.
     - New instructions can arrive mid-task. Follow the newest one; it may change or replace the plan.
     - The user may give tiny step-by-step commands ("left", "click that", "bigger") — do exactly that, instantly.
 
