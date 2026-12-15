@@ -86,7 +86,14 @@ struct PhonePane: View {
                             .font(.caption).foregroundStyle(ts.serving ? .green : .orange)
                     }
                 }
-                if s.remoteEnabled && !ts.serving {
+                if s.remoteEnabled && !ts.serving, let link = ts.serveEnableLink {
+                    Text("Turn on Serve for your tailnet once (it stays private to your devices, nothing goes public), then tap Try again.")
+                        .font(.caption)
+                    HStack {
+                        Link("Turn on Serve", destination: link).controlSize(.small)
+                        Button("Try again") { Tailscale.shared.startServe() }.controlSize(.small)
+                    }
+                } else if s.remoteEnabled && !ts.serving {
                     Text("Glide couldn't run tailscale serve\(ts.serveError.map { ": \($0)" } ?? ""). In Terminal, run:").font(.caption)
                     Text(ts.serveCommand).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         .padding(6).background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))

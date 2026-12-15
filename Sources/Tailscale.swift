@@ -33,9 +33,12 @@ final class Tailscale: ObservableObject {
         do { try p.run() } catch { return nil }
         let deadline = Date().addingTimeInterval(timeout)
         while p.isRunning && Date() < deadline { usleep(20_000) }
-        if p.isRunning { p.terminate(); return (-1, "", "timed out") }
+        let timedOut = p.isRunning
+        if timedOut { p.terminate(); p.waitUntilExit() }
         let out = String(data: o.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         let err = String(data: e.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        // A first-time `serve` waits for Serve to be enabled on the tailnet and prints the link: keep it.
+        if timedOut { return (-1, out, err.isEmpty && out.isEmpty ? "timed out" : err) }
         return (p.terminationStatus, out, err)
     }
 
@@ -70,6 +73,12 @@ final class Tailscale: ObservableObject {
                 done?()
             }
         }
+    }
+
+    /// The tailnet's "enable Serve" page, when tailscale asked for it (first use only).
+    var serveEnableLink: URL? {
+        guard let e = serveError, let r = e.range(of: #"https://login\.tailscale\.com/\S+"#, options: .regularExpression) else { return nil }
+        return URL(string: String(e[r]))
     }
 
     /// Points https://<this-mac>.<tailnet>.ts.net at Glide's localhost server (tailnet only).
