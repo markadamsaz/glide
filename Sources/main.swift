@@ -2,6 +2,12 @@ import AppKit
 
 let args = CommandLine.arguments
 
+if args.contains("--guard-probe") {
+    let f = NSWorkspace.shared.frontmostApplication
+    let line = "guard-probe front: \(f?.localizedName ?? "?") | window: \(Guardrails.frontWindowTitle(f)) | protected: \(Guardrails.protectedPane(f) ?? "no")"
+    print(line); Log.write(line); usleep(400_000)
+    exit(0)
+}
 if args.contains("--dump-prompt") { // for offline model-behaviour tests
     let obj: [String: Any] = ["system": Prompt.system, "tools": Prompt.tools]
     FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: obj))

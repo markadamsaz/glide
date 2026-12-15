@@ -61,6 +61,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func resetBatch() { batchAbort = false; screenMoved = false }
     /// Set once open_app/open_url ran in this batch: the screenshot no longer matches, so don't draw by position.
     private var screenMoved = false
+    private var lastSettleMs = 0
+    private var repeatSigs: [String] = []
     /// An app or page was opened since the last look: its controls may still be loading.
     private var openedSinceLook = false
 
@@ -301,7 +303,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             haltTask()
             return
         }
-        saidSinceUser = []
+        saidSinceUser = []; repeatSigs = []
         Spending.shared.countRequest()
         let sawLive = liveDelivered
         livePending = nil
@@ -332,7 +334,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard sessionActive, settings.actWhileTalking, confirmResolver == nil, m.state != .paused else { return }
         let words = t.split(whereSeparator: { $0.isWhitespace })
-        guard words.count >= 2 else { return }
+        // One or two words ("go on", "can you") say nothing yet; acting on them means guessing.
+        guard words.count >= 3 else { return }
         // Only bother the model when at least two more words have settled than it has already seen.
         let seen = (livePending ?? liveDelivered)?.split(whereSeparator: { $0.isWhitespace }).count ?? 0
         guard words.count >= seen + 2 || seen == 0 else { return }
@@ -375,6 +378,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private func runLoop() async {
         var steps = 0
         var retriedPlain = false
+        var cutOffRetries = 0
         while sessionActive, !Task.isCancelled {
             let (newWords, wasTakeover, asked, live, afterLive, stillTalking) = await MainActor.run { () -> ([String], Bool, [String], String?, Bool, Bool) in
                 let w = self.inbox; self.inbox = []
@@ -395,7 +399,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let speed = settings.speed
 
             // 1. Look.
+            let tLook = CFAbsoluteTimeGetCurrent()
             let obs = observe(speed: speed, asked: asked)
+            let lookMs = Int((CFAbsoluteTimeGetCurrent() - tLook) * 1000)
             var text = ""
             if wasTakeover { text += "(The user grabbed the mouse for a moment, so things may have changed.)\n" }
             if !newWords.isEmpty {
@@ -451,6 +457,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             await runner.drain()
             let res = parser.result
             if firstAt > 0 { let ms = Int((firstAt - t0) * 1000); m.set { $0.lastStepMs = ms } }
+            Log.write("timing: settle \(lastSettleMs) ms, look \(lookMs) ms, model+act \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)) ms")
             Log.write("step \(steps): first output \(firstAt > 0 ? Int((firstAt - t0) * 1000) : -1) ms, total \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)) ms, tools \(res.toolCalls.map { "\($0.name)\($0.arguments)" }), text \"\(res.text.prefix(120))\", cost \(res.cost), tokens \(res.promptTokens)/\(res.completionTokens)\(failure.map { ", error: \($0.localizedDescription)" } ?? "")")
             for c in res.toolCalls { Log.write("   \(c.name) -> \(runner.result(for: c.id))") }
 
@@ -463,8 +470,17 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                     }
                 }
                 history.append(asst)
-                for c in res.toolCalls {
-                    history.append(["role": "tool", "tool_call_id": c.id, "content": runner.result(for: c.id)])
+                // Loop breaker: the same actions three turns running means it isn't working.
+                let sig = res.toolCalls.map { $0.name + $0.arguments.replacingOccurrences(of: " ", with: "") }.sorted().joined(separator: "|")
+                repeatSigs.append(sig); if repeatSigs.count > 3 { repeatSigs.removeFirst() }
+                let looping = repeatSigs.count == 3 && Set(repeatSigs).count == 1 && !sig.isEmpty
+                for (i, c) in res.toolCalls.enumerated() {
+                    var r = runner.result(for: c.id)
+                    if looping && i == res.toolCalls.count - 1 {
+                        r += "\nSTOP REPEATING: you have done exactly this 3 times and it isn't working. Look closely at what the screen shows, then try a different way (e.g. click the on-screen buttons, make sure the right app/field is focused) or tell the user what's wrong."
+                        Log.write("loop breaker fired: \(sig.prefix(120))")
+                    }
+                    history.append(["role": "tool", "tool_call_id": c.id, "content": r])
                 }
             }
             if res.cost > 0 { m.set { $0.cost += res.cost }; Spending.shared.add(res.cost, model: settings.model, kind: .ai) }
@@ -473,6 +489,16 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 else { noteSaid(res.text); let t = res.text; m.set { $0.reply = t }; speak(res.text) }
             }
 
+            // A call cut off by a race (not by the user's stop) mustn't end the task: look again with the same words.
+            if let failure, failure is CancellationError || (failure as? URLError)?.code == .cancelled,
+               res.toolCalls.isEmpty, !Task.isCancelled, sessionActive, cutOffRetries < 3 {
+                cutOffRetries += 1
+                if history.last?["role"] as? String == "user" { history.removeLast() }
+                if !newWords.isEmpty { await MainActor.run { self.inbox.insert(contentsOf: newWords, at: 0) } }
+                Log.write("step was cut off; looking again")
+                continue
+            }
+            cutOffRetries = 0
             if let failure, !(failure is CancellationError), (failure as? URLError)?.code != .cancelled {
                 let msg = failure.localizedDescription
                 if !retriedPlain, msg.contains("400") || msg.lowercased().contains("reasoning") || msg.lowercased().contains("parameter") {
@@ -495,7 +521,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
             // 4. Let the screen settle before looking again.
             m.set { $0.state = .acting }
-            await capture.waitForSettle(min: speed.minSettle, quiet: speed.quietWindow, max: speed.maxSettle)
+            let tSettle = CFAbsoluteTimeGetCurrent()
+            let selfWaiting: Set<String> = ["open_app", "open_url", "say", "draw", "clear_drawings", "remember", "forget", "wait", "find_text", "lookup_contact"]
+            if res.toolCalls.allSatisfy({ selfWaiting.contains($0.name) }) {
+                await capture.waitForSettle(min: 0.03, quiet: 0.05, max: 0.25)   // these already waited for the screen
+            } else {
+                await capture.waitForSettle(min: speed.minSettle, quiet: speed.quietWindow, max: speed.maxSettle)
+            }
+            lastSettleMs = Int((CFAbsoluteTimeGetCurrent() - tSettle) * 1000)
         }
     }
 
@@ -504,6 +537,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         let text = Prompt.system + "\n\n" + Memory.shared.promptBlock
         guard settings.model.hasPrefix("anthropic/") else { return ["role": "system", "content": text] }
         return ["role": "system", "content": [["type": "text", "text": text, "cache_control": ["type": "ephemeral"]]]]
+    }
+
+    /// Gemini: Google's Vertex route measured ~1.4 s to first action vs ~3.4 s on the default route (Dec 2026).
+    private var providerPrefs: [String: Any] {
+        if settings.model.hasPrefix("google/") {
+            let order: [String] = ["google-vertex", "google-ai-studio"]
+            return ["order": order, "allow_fallbacks": true]
+        }
+        return ["sort": "latency"]
     }
 
     private func requestBody(speed: SpeedMode) -> [String: Any] {
@@ -517,7 +559,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             "max_tokens": 2000,
             "reasoning": ["effort": speed.reasoningEffort, "exclude": true],
             "usage": ["include": true],
-            "provider": ["sort": "latency"],
+            "provider": providerPrefs,
         ]
     }
 
@@ -637,7 +679,22 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
     var shouldSkip: Bool { interrupt || !sessionActive }
 
+    /// True if, since the words the model is acting on, the user has started correcting themselves.
+    private func correctedSinceSeen() -> Bool {
+        guard stepIsPartial else { return false }
+        let (seen, now) = DispatchQueue.main.sync { (self.liveDelivered ?? "", self.livePending ?? self.inbox.last ?? "") }
+        guard now.count > seen.count, now.lowercased().hasPrefix(seen.lowercased().prefix(max(0, seen.count - 3))) else { return false }
+        let newWords = String(now.dropFirst(seen.count)).lowercased()
+        let markers = ["no ", "no,", "not ", "sorry", "actually", "wait", "instead", "i meant", "i mean", "scratch that", "never mind", "cancel"]
+        return markers.contains { newWords.contains($0) } || newWords.hasSuffix(" no")
+    }
+
     func execute(_ call: ToolCall) -> (result: String, finished: Bool) {
+        if ["open_app", "open_url", "click", "type", "key"].contains(call.name), correctedSinceSeen() {
+            batchAbort = true
+            Log.write("dropped stale \(call.name): user corrected themselves")
+            return ("skipped: the user just corrected themselves; look at their newest words", false)
+        }
         let a = call.args
         let speed = settings.speed
         Input.glideSpeed = settings.mouseSpeed
@@ -667,6 +724,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             ensureTargetFocused()
             guard let (p, label0) = target() else { return ("error: give element or x,y", false) }
             let label = label0 ?? ax.labelAt(p)
+            if let why = clickForbidden(at: p, label: label) {
+                batchAbort = true
+                Log.write("GUARD refused click “\(label ?? "")”: \(why)")
+                return ("NOT clicked: \(why)", false)
+            }
             if isSensitive(label) && !recentlyApproved {
                 if stepIsPartial {
                     Log.write("refused mid-sentence: click “\(label ?? "")”")
@@ -719,6 +781,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         case "drag":
             ensureTargetFocused()
             guard let p1 = point("x", "y"), let p2 = point("to_x", "to_y") else { return ("error: need x,y,to_x,to_y", false) }
+            let dropOn = ax.labelAt(p2) ?? ""
+            if dropOn.lowercased().contains("trash") || dropOn.lowercased().contains("bin") {
+                batchAbort = true
+                return ("NOT dragged: dropping onto the Trash deletes. Ask the user to do it.", false)
+            }
+            if let why = clickForbidden(at: p1, label: ax.labelAt(p1)) ?? clickForbidden(at: p2, label: dropOn) {
+                batchAbort = true
+                return ("NOT dragged: \(why)", false)
+            }
             act("Dragging")
             avoidHUD(p1); avoidHUD(p2)
             Input.drag(from: p1, to: p2, glide: glide)
@@ -735,19 +806,47 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "type":
             ensureTargetFocused()
-            let text = a["text"] as? String ?? ""
+            var text = a["text"] as? String ?? ""
+            var submitAfter = (a["submit"] as? Bool) == true
+            if text.hasSuffix("\\n") { text.removeLast(2); submitAfter = true }   // the model wrote a literal \n
+            text = text.replacingOccurrences(of: "\\n", with: "\n")
+            if let why = typingForbidden(text + (submitAfter ? "\n" : "")) {
+                batchAbort = true
+                Log.write("GUARD refused typing: \(why)")
+                return ("NOT typed: \(why)", false)
+            }
             if let why = keyboardBlocked() { return (why, false) }
             act("Typing")
-            if (a["replace"] as? Bool) == true { Input.key("cmd+a"); usleep(30_000) }
+            if (a["replace"] as? Bool) == true {
+                if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator" {
+                    Input.key("escape", repeatCount: 2)   // Calculator ignores ⌘A; Esc Esc = All Clear
+                } else { Input.key("cmd+a") }
+                usleep(30_000)
+            }
             Input.type(text, fast: speed == .fastest)
             let check = Self.verifyTyped(text) // read it back, like Freefall's verify step
-            if (a["submit"] as? Bool) == true { Input.key("return") }
+            if submitAfter { Input.key("return") }
             return ("typed \(text.count) characters" + check, false)
 
         case "key":
             ensureTargetFocused()
             let keys = a["keys"] as? String ?? ""
             let low = keys.lowercased()
+            if let why = keysForbidden(keys) {
+                batchAbort = true
+                Log.write("GUARD refused keys \(keys): \(why)")
+                return ("NOT pressed: \(why)", false)
+            }
+            if Guardrails.quitsApp(keys) && !recentlyApproved {
+                if stepIsPartial { return ("NOT pressed: quitting an app needs the user's OK, and they are still speaking.", true) }
+                let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "this app"
+                if !askConfirm("Quit \(app)?") { return ("The user said NO to quitting. Leave the app open.", true) }
+            }
+            let kk = Guardrails.keyKind(keys)
+            if kk.deletes && !recentlyApproved {
+                if stepIsPartial { return ("NOT pressed: \(keys) deletes, and the user is still speaking.", true) }
+                if !askConfirm("Move the selected item to the Trash (\(keys))?") { return ("The user said NO to deleting. Don't delete; ask what they want instead.", true) }
+            }
             if (low.contains("cmd") || low.contains("ctrl")) && (low.hasSuffix("return") || low.hasSuffix("enter")) && !recentlyApproved {
                 if stepIsPartial {
                     Log.write("refused mid-sentence: \(keys)")
@@ -769,6 +868,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "open_app":
             let name = a["name"] as? String ?? ""
+            if let why = notNamedYet(name) { return (why, false) }
             act("Opening \(name)")
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -797,6 +897,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "open_url":
             let raw = (a["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let why = notNamedYet(raw) { return (why, false) }
             guard let url = Self.makeURL(raw) else { return ("error: \"\(raw)\" isn't a web address, app link or folder path", false) }
             // No existence check here: touching ~/Documents or ~/Downloads would make macOS ask the user to give Glide
             // access to them. Finder opens the folder itself; NSWorkspace reports failure if it can't.
@@ -1040,7 +1141,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     static func wordSet(_ s: String) -> Set<String> {
-        Set(s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count > 2 })
+        Set(s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count > 2 || $0.contains(where: \.isNumber) })
     }
 
     static func overlap(_ a: Set<String>, _ b: Set<String>) -> Double {
@@ -1068,6 +1169,7 @@ final class ActionRunner {
     private unowned let agent: Agent
     private var results: [String: String] = [:]
     private(set) var finished = false
+    private var hadError = false
 
     init(agent: Agent) { self.agent = agent }
 
@@ -1077,8 +1179,14 @@ final class ActionRunner {
                 self.results[call.id] = self.agent.batchAbort ? "skipped: the screen changed, look again first" : "skipped: interrupted by the user"
                 return
             }
+            if call.name == "done", self.hadError {
+                self.results[call.id] = "skipped: an earlier action in this turn failed, so it isn't done. Look and fix it."
+                return
+            }
             let (r, fin) = self.agent.execute(call)
             self.results[call.id] = r
+            let acting: Set<String> = ["open_app", "open_url", "click", "type", "key", "drag", "scroll", "move"]
+            if acting.contains(call.name), r.hasPrefix("error") || r.hasPrefix("NOT ") || r.hasPrefix("asked macOS") { self.hadError = true }
             if fin { self.finished = true }
         }
     }
@@ -1139,6 +1247,93 @@ extension Agent {
         }
         let fixed = raw.replacingOccurrences(of: " ", with: "%20")
         return URL(string: "https://" + fixed)
+    }
+}
+
+// MARK: hard guardrails (see Guardrails.swift)
+extension Agent {
+    /// A reason this click must never happen, whatever the model or the request says.
+    func clickForbidden(at p: CGPoint, label: String?) -> String? {
+        let front = NSWorkspace.shared.frontmostApplication
+        if let owner = Guardrails.windowOwnerPID(at: p), owner == ProcessInfo.processInfo.processIdentifier,
+           !hud.globalFrame.insetBy(dx: -6, dy: -6).contains(p) {
+            return "that is Glide's own window (its settings, memory or model). Only the user changes Glide."
+        }
+        if let pane = Guardrails.protectedPane(front) {
+            // Navigating the sidebar is fine; switches and buttons in a permission/security pane are not.
+            let win = Guardrails.frontWindowFrame(front) ?? .zero
+            if !(p.x < win.minX + 225 && p.y > win.minY + 50) {
+                return "\"\(pane)\" in System Settings controls permissions and security. Glide never changes these: tell the user what to click and point to it with draw instead."
+            }
+        }
+        if Guardrails.matches(Guardrails.grantLabels, label) {
+            return "\"\(label ?? "")\" grants a permission or trust. Only the user may press it: point to it with draw and tell them."
+        }
+        if Guardrails.matches(Guardrails.permanentLabels, label) {
+            return "\"\(label ?? "")\" permanently deletes or erases. Glide never does that; the user can do it themselves."
+        }
+        if let b = front?.bundleIdentifier, b == "com.apple.keychainaccess" || b == "com.apple.Passwords" {
+            return "Glide doesn't operate password apps."
+        }
+        return nil
+    }
+
+    func keysForbidden(_ keys: String) -> String? {
+        let kk = Guardrails.keyKind(keys)
+        let front = NSWorkspace.shared.frontmostApplication
+        if kk.permanent { return "\(keys) deletes permanently (or empties the Trash). Glide never does that." }
+        if Guardrails.neverKeys(keys) { return "\(keys) logs out, locks, force-quits or shuts down. Glide never presses it." }
+        if let pane = Guardrails.protectedPane(front) {
+            return "\"\(pane)\" in System Settings controls permissions and security. Glide never changes these."
+        }
+        if let b = front?.bundleIdentifier, Guardrails.terminals.contains(b) {
+            let k = keys.lowercased()
+            if k.hasSuffix("return") || k.hasSuffix("enter") {
+                return "Glide doesn't run commands in a terminal. Type nothing there; tell the user the command instead."
+            }
+        }
+        return nil
+    }
+
+    func typingForbidden(_ text: String) -> String? {
+        let front = NSWorkspace.shared.frontmostApplication
+        if let pane = Guardrails.protectedPane(front) {
+            return "\"\(pane)\" in System Settings controls permissions and security. Glide never changes these."
+        }
+        let r = Guardrails.focusedRole()
+        if r.subrole == "AXSecureTextField" || r.role == "AXSecureTextField" {
+            return "that is a password field. Glide never types passwords; the user does."
+        }
+        if let b = front?.bundleIdentifier, Guardrails.terminals.contains(b) {
+            if Guardrails.matches(Guardrails.dangerousShell, text) || text.contains("\n") {
+                return "Glide doesn't run commands in a terminal (especially ones that delete or change permissions)."
+            }
+        }
+        return nil
+    }
+}
+
+extension Agent {
+    /// While the user is still talking, only open things they have actually named (no guessing from 2 words or memory).
+    func notNamedYet(_ target: String) -> String? {
+        guard stepIsPartial, let heard = liveDelivered?.lowercased() else { return nil }
+        if Self.namedIn(heard, target) { return nil }
+        Log.write("refused mid-sentence: open \(target) (not named yet)")
+        return "NOT opened: the user hasn't named \"\(target)\" yet and is still talking. Wait for more words."
+    }
+
+    static func namedIn(_ heard: String, _ target: String) -> Bool {
+        let t = target.lowercased()
+        // Words the user might say for this target.
+        var keys = t.components(separatedBy: CharacterSet.letters.inverted).filter { $0.count >= 3 }
+        let skip: Set<String> = ["http", "https", "www", "com", "org", "net", "app", "apple", "extension", "preference", "settings", "html", "search", "the", "and"]
+        if t.hasPrefix("maps:") { keys = ["map", "direction"] }
+        if t.contains("systempreferences") || t.contains("settings") { keys += ["setting", "preference"] }
+        if t.hasPrefix("mailto:") { keys = ["mail", "email"] }
+        if t.hasPrefix("~") || t.hasPrefix("/") { keys += ["folder", "download", "desktop", "document"] }
+        let words = keys.filter { !skip.contains($0) || $0 == "settings" }
+        let h = heard.replacingOccurrences(of: " ", with: "")
+        return words.contains { k in heard.contains(k) || h.contains(k) || (k.count > 4 && heard.contains(String(k.prefix(4)))) }
     }
 }
 

@@ -46,6 +46,30 @@ enum SelfTest {
             check(got == want, "url \(raw) -> \(got)")
         }
         check(Agent.makeURL("~/Downloads")?.path == NSHomeDirectory() + "/Downloads", "url ~/Downloads")
+        for (l, want) in [("Allow", true), ("Always Allow", true), ("Allow While Using App", true), ("Trust", true), ("Allow all cookies? no", false),
+                          ("Allowance calculator", false), ("Open", false), ("Send", false)] {
+            check(Guardrails.matches(Guardrails.grantLabels, l) == want, "grant label \(l)")
+        }
+        for (l, want) in [("Empty Trash", true), ("Erase All Content and Settings", true), ("Delete Immediately…", true), ("Delete", false), ("Format Painter", true)] {
+            check(Guardrails.matches(Guardrails.permanentLabels, l) == want, "permanent label \(l)")
+        }
+        for (c, want) in [("rm -rf ~/x", true), ("sudo ls", true), ("ls -la", false), ("echo hi > /etc/hosts", true), ("git status", false),
+                          ("defaults write com.x y", true), ("tccutil reset All", true), ("cd ~/Downloads && rm a.txt", true)] {
+            check(Guardrails.matches(Guardrails.dangerousShell, c) == want, "shell \(c)")
+        }
+        check(Guardrails.keyKind("cmd+delete") == (true, false), "key cmd+delete trashes")
+        check(Guardrails.keyKind("cmd+shift+delete") == (true, true), "key cmd+shift+delete permanent")
+        check(Guardrails.keyKind("cmd+alt+backspace") == (true, true), "key cmd+alt+backspace permanent")
+        check(Guardrails.keyKind("delete") == (false, false), "key delete is just typing")
+        for (heard, target, want) in [("go on my calculator app and see", "Calculator", true), ("go on my calculator app and see", "Notes", false),
+                                        ("open google chrome and", "Google Chrome", true), ("go to youtube and search", "https://youtube.com", true),
+                                        ("get directions to tucson", "maps://?daddr=Tucson", true), ("open my downloads folder", "~/Downloads", true),
+                                        ("go on my", "https://google.com", false), ("open system settings and", "x-apple.systempreferences:com.apple.Displays-Settings.extension", true)] {
+            check(Agent.namedIn(heard, target) == want, "named \(target) in '\(heard)'")
+        }
+        check(Guardrails.neverKeys("cmd+shift+q") && Guardrails.neverKeys("cmd+alt+escape") && Guardrails.neverKeys("ctrl+cmd+q"), "never keys")
+        check(!Guardrails.neverKeys("cmd+q") && !Guardrails.neverKeys("cmd+shift+t"), "normal keys allowed")
+        check(Guardrails.quitsApp("cmd+q") && !Guardrails.quitsApp("cmd+shift+q") && !Guardrails.quitsApp("q"), "quit needs OK")
         // Whisper's inventions, taken from real logs.
         let cleanCases: [(String, String)] = [
             ("*crickets*", ""), ("*ahem*  -", ""),

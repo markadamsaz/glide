@@ -96,7 +96,10 @@ enum Input {
     private static func typeChunk(_ s: String, fast: Bool) {
         let units = Array(s.utf16)
         var i = 0
-        let step = fast ? 6 : 3
+        // Several characters per key event is quicker, but some apps (Calculator, games, terminals) read only the
+        // first character of each event. Short text goes one key at a time; it's still near-instant.
+        let oneByOne = units.count <= 24 || NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator"
+        let step = oneByOne ? 1 : (fast ? 6 : 3)
         while i < units.count {
             let chunk = Array(units[i..<min(i + step, units.count)])
             for down in [true, false] {
@@ -106,7 +109,7 @@ enum Input {
                 post(e)
             }
             i += step
-            usleep(fast ? 4_000 : 10_000)
+            usleep(oneByOne ? (fast ? 6_000 : 9_000) : (fast ? 4_000 : 10_000))
         }
     }
 

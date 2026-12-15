@@ -1,0 +1,124 @@
+import AppKit
+import ApplicationServices
+
+/// Hard limits Glide enforces itself, whatever the model asks for. Nothing here can be approved by the model;
+/// the person at the Mac does these things.
+enum Guardrails {
+    /// System Settings panes that grant permissions or change security. Glide may open them to show you,
+    /// but never clicks or types inside them.
+    static let protectedPanes = ["privacy", "security", "accessibility", "full disk access", "screen & system audio recording",
+        "screen recording", "input monitoring", "automation", "developer tools", "app management", "files and folders",
+        "files & folders", "camera", "microphone", "contacts", "calendars", "photos", "reminders", "location services",
+        "login items", "extensions", "passwords", "users & groups", "users and groups", "touch id", "lock screen",
+        "filevault", "firewall", "sharing", "profiles", "device management", "bluetooth sharing", "remote", "screen time"]
+
+    /// Buttons only a person should press: permission grants and trust decisions.
+    static let grantLabels = try! NSRegularExpression(pattern:
+        #"^\s*(allow|always allow|allow once|allow while using( the)? app|allow access|grant( access)?|trust|authorize|approve|unlock|install helper|enter password|use password|open system settings|turn on|enable access)\s*$"#,
+        options: [.caseInsensitive])
+
+    /// Permanent loss: Glide never does these, even if asked.
+    static let permanentLabels = try! NSRegularExpression(pattern:
+        #"\b(empty trash|empty bin|delete immediately|erase|format|delete all|delete permanently|permanently delete|reset all|factory reset|wipe|remove all data)\b"#,
+        options: [.caseInsensitive])
+
+    static let terminals: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",
+        "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "com.mitchellh.ghostty"]
+
+    /// Shell commands that delete, change permissions or system settings.
+    static let dangerousShell = try! NSRegularExpression(pattern:
+        #"(^|[\s;&|`(])(rm|rmdir|srm|sudo|su|dd|mkfs|diskutil|shred|chmod|chown|chflags|tccutil|csrutil|spctl|launchctl|killall|pkill|kill|defaults\s+(write|delete)|osascript|security|mv|truncate|find\s.*-delete|xattr|crontab|curl\s.*\|\s*(sh|bash|zsh)|>\s*/)\b"#,
+        options: [.caseInsensitive])
+
+    static func matches(_ re: NSRegularExpression, _ s: String?) -> Bool {
+        guard let s, !s.isEmpty else { return false }
+        return re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    /// Title of the front window of an app (Accessibility).
+    static func frontWindowTitle(_ app: NSRunningApplication?) -> String {
+        let t = axWindowTitle(app)
+        if !t.isEmpty { return t }
+        // Fallback: the window server's name for the app's frontmost window.
+        guard let app, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return "" }
+        return list.first { ($0[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier && ($0[kCGWindowLayer as String] as? Int ?? 1) == 0 }?[kCGWindowName as String] as? String ?? ""
+    }
+
+    private static func axWindowTitle(_ app: NSRunningApplication?) -> String {
+        guard let app else { return "" }
+        let el = AXUIElementCreateApplication(app.processIdentifier)
+        var w: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXFocusedWindowAttribute as CFString, &w) == .success, let w else { return "" }
+        var t: CFTypeRef?
+        AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &t)
+        return (t as? String) ?? ""
+    }
+
+    static func frontWindowFrame(_ app: NSRunningApplication?) -> CGRect? {
+        guard let app else { return nil }
+        let el = AXUIElementCreateApplication(app.processIdentifier)
+        var w: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXFocusedWindowAttribute as CFString, &w) == .success, let w else { return nil }
+        var pv: CFTypeRef?, sv: CFTypeRef?
+        AXUIElementCopyAttributeValue(w as! AXUIElement, kAXPositionAttribute as CFString, &pv)
+        AXUIElementCopyAttributeValue(w as! AXUIElement, kAXSizeAttribute as CFString, &sv)
+        var p = CGPoint.zero, s = CGSize.zero
+        if let pv { AXValueGetValue(pv as! AXValue, .cgPoint, &p) }
+        if let sv { AXValueGetValue(sv as! AXValue, .cgSize, &s) }
+        return CGRect(origin: p, size: s)
+    }
+
+    /// Is the front app showing a permission/security pane of System Settings?
+    static func protectedPane(_ app: NSRunningApplication?) -> String? {
+        guard app?.bundleIdentifier == "com.apple.systempreferences" else { return nil }
+        let t = frontWindowTitle(app).lowercased()
+        return protectedPanes.first { t.contains($0) }.map { _ in frontWindowTitle(app) }
+    }
+
+    /// Role of the element with keyboard focus in the front app (to spot password fields).
+    static func focusedRole() -> (role: String, subrole: String) {
+        let sys = AXUIElementCreateSystemWide()
+        var f: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success, let f else { return ("", "") }
+        var r: CFTypeRef?, sr: CFTypeRef?
+        AXUIElementCopyAttributeValue(f as! AXUIElement, kAXRoleAttribute as CFString, &r)
+        AXUIElementCopyAttributeValue(f as! AXUIElement, kAXSubroleAttribute as CFString, &sr)
+        return ((r as? String) ?? "", (sr as? String) ?? "")
+    }
+
+    /// Which process owns the topmost window under a point.
+    static func windowOwnerPID(at p: CGPoint) -> pid_t? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int ?? 0) == 0, (w[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0.05,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            if r.contains(p) { return w[kCGWindowOwnerPID as String] as? pid_t }
+        }
+        return nil
+    }
+
+    /// System-wide combos Glide never presses: log out, force quit, lock, shut down/restart shortcuts.
+    static func neverKeys(_ keys: String) -> Bool {
+        let k = Set(keys.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+").map { $0 == "command" ? "cmd" : $0 == "option" || $0 == "opt" ? "alt" : $0 == "control" ? "ctrl" : String($0) })
+        if k.contains("cmd") && k.contains("shift") && k.contains("q") { return true }            // log out
+        if k.contains("cmd") && k.contains("alt") && (k.contains("escape") || k.contains("esc")) { return true } // force quit
+        if k.contains("ctrl") && k.contains("cmd") && (k.contains("q") || k.contains("power") || k.contains("eject")) { return true }
+        if k.contains("power") || k.contains("eject") { return true }
+        return false
+    }
+    /// ⌘Q quits an app (unsaved work may be asked about or lost).
+    static func quitsApp(_ keys: String) -> Bool {
+        let k = Set(keys.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+").map(String.init))
+        return (k.contains("cmd") || k.contains("command")) && k.contains("q") && k.count == 2
+    }
+
+    /// Keys that delete: ⌘⌫ (move to Trash), ⌥⌘⌫ (delete immediately), ⇧⌘⌫ (empty Trash).
+    static func keyKind(_ keys: String) -> (deletes: Bool, permanent: Bool) {
+        let k = keys.lowercased().replacingOccurrences(of: " ", with: "")
+        let del = k.hasSuffix("delete") || k.hasSuffix("backspace") || k.hasSuffix("forward_delete")
+        let cmd = k.contains("cmd") || k.contains("command")
+        guard del && cmd else { return (false, false) }
+        return (true, k.contains("shift") || k.contains("alt") || k.contains("opt"))
+    }
+}

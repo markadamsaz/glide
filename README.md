@@ -115,3 +115,24 @@ far below their target.
 (`~/Downloads`), can choose the browser, and waits until the page or app is in front, so no extra wait/return steps.
 After opening, Glide waits for the new window's controls to finish loading before it looks.
 
+## Safety limits (enforced in code, not just asked of the model)
+- Never presses Allow / Trust / Grant on permission prompts, and never clicks or types inside System Settings'
+  privacy, security, sharing, users or password panes (it may open them and point).
+- Never types into password fields, runs terminal commands, empties the Trash, erases or permanently deletes,
+  logs out, force-quits, or changes Glide's own window/settings.
+- Moving something to the Trash (⌘⌫, Delete buttons) and quitting an app (⌘Q) need your OK in the pill.
+- `Guardrails.swift`; tested by `Glide --parse-test` and `Glide --guard-probe`.
+
+## Acting while you talk
+- Starts on each settled part of a sentence: "open Calculator and see what 58 times 19 is and then go into Maps…"
+  opens Calculator and works out the answer before you finish speaking.
+- Mid-sentence it only opens apps/sites you have actually named (no guessing from "go on…" or from memory).
+- Corrections ("no sorry", "actually", "I meant") drop any stale action already on its way, and it undoes gently
+  (never by quitting apps). A step cut off by new words is retried instead of silently stopping.
+
+## Speed
+- Gemini goes through Google's Vertex route (~1.4 s to first action vs ~3.4 s on the default route).
+- Simple "open X" requests finish in one step; no extra settle wait after actions that already waited.
+- Typical tasks: 2–3 s. Short text is typed key by key (Calculator only reads one character per key event).
+- A loop breaker stops the model repeating the same action three times.
+

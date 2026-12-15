@@ -62,7 +62,7 @@ final class Memory: ObservableObject {
     var promptBlock: String {
         lock.lock(); let n = notes; lock.unlock()
         if n.isEmpty { return "What you know about this user: nothing yet." }
-        return "What you know about this user (use it to understand what they mean):\n"
+        return "What you know about this user. Use a note only when the user's words clearly refer to it (e.g. they say the exact phrase); never let a note pick an app or action the user didn't ask for:\n"
             + n.map { "#\($0.id) \($0.text)" }.joined(separator: "\n")
     }
 
