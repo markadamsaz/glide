@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Glide</string>
+    <key>CFBundleDisplayName</key><string>Glide</string>
+    <key>CFBundleIdentifier</key><string>local.glide.app</string>
+    <key>CFBundleExecutable</key><string>Glide</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Glide listens so you can tell it what to do.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Glide turns your speech into instructions, on this Mac.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>Glide looks at your screen so it can operate apps for you.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Glide opens apps you ask for.</string>
+</dict>
+</plist>

@@ -1,0 +1,109 @@
+import AppKit
+import CoreImage
+import ScreenCaptureKit
+
+/// Keeps a live video stream of the main display (minus Glide's own windows) and hands out
+/// the newest frame instantly, so looking at the screen never costs a capture round trip.
+final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+    private var stream: SCStream?
+    private let queue = DispatchQueue(label: "glide.capture", qos: .userInteractive)
+    private let lock = NSLock()
+    private var latest: CVPixelBuffer?
+    private var latestAt: CFAbsoluteTime = 0
+    private let ci = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// Main display bounds in global points (top-left origin, as CGEvent and AX use).
+    private(set) var displayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
+    private(set) var imageSize: CGSize = .zero
+    var isRunning: Bool { stream != nil }
+
+    func start(width: Int, fps: Int) async throws {
+        await stop()
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let mainID = CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+            throw NSError(domain: "Glide", code: 1, userInfo: [NSLocalizedDescriptionKey: "No display found"])
+        }
+        let me = ProcessInfo.processInfo.processIdentifier
+        let mine = content.applications.filter { $0.processID == me }
+        let filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: [])
+
+        let w = min(width, display.width)
+        let h = Int((Double(w) * Double(display.height) / Double(display.width)).rounded())
+        let cfg = SCStreamConfiguration()
+        cfg.width = w
+        cfg.height = h
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.showsCursor = true
+        cfg.queueDepth = 4
+
+        displayBounds = CGDisplayBounds(display.displayID)
+        imageSize = CGSize(width: w, height: h)
+        let s = SCStream(filter: filter, configuration: cfg, delegate: self)
+        try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        try await s.startCapture()
+        stream = s
+    }
+
+    func stop() async {
+        guard let s = stream else { return }
+        stream = nil
+        try? await s.stopCapture()
+        lock.lock(); latest = nil; lock.unlock()
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sb.isValid, let pb = sb.imageBuffer else { return }
+        if let atts = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+           let raw = atts.first?[.status] as? Int, let st = SCFrameStatus(rawValue: raw), st != .complete {
+            return // idle/blank frames: keep the last real one
+        }
+        lock.lock(); latest = pb; latestAt = CFAbsoluteTimeGetCurrent(); lock.unlock()
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        NSLog("Glide capture stopped: \(error.localizedDescription)")
+        self.stream = nil
+    }
+
+    /// Seconds since the screen last changed.
+    var quietFor: Double {
+        lock.lock(); defer { lock.unlock() }
+        return latestAt == 0 ? 0 : CFAbsoluteTimeGetCurrent() - latestAt
+    }
+
+    /// Waits until the screen stops changing (or `maxWait` passes).
+    func waitForSettle(min minWait: Double, quiet: Double, max maxWait: Double) async {
+        let start = CFAbsoluteTimeGetCurrent()
+        try? await Task.sleep(nanoseconds: UInt64(minWait * 1e9))
+        while CFAbsoluteTimeGetCurrent() - start < maxWait, quietFor < quiet {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    func latestJPEG(quality: Double) -> Data? {
+        lock.lock(); let pb = latest; lock.unlock()
+        guard let pb else { return nil }
+        let img = CIImage(cvPixelBuffer: pb)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        return ci.jpegRepresentation(of: img, colorSpace: cs,
+                                     options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality])
+    }
+
+    // MARK: coordinate mapping (image pixels <-> global points)
+    var scale: CGFloat { imageSize.width > 0 ? imageSize.width / displayBounds.width : 1 }
+    func toGlobal(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: displayBounds.minX + p.x / scale, y: displayBounds.minY + p.y / scale)
+    }
+    func toImage(_ r: CGRect) -> CGRect {
+        CGRect(x: (r.minX - displayBounds.minX) * scale, y: (r.minY - displayBounds.minY) * scale,
+               width: r.width * scale, height: r.height * scale)
+    }
+    func toImage(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: (p.x - displayBounds.minX) * scale, y: (p.y - displayBounds.minY) * scale)
+    }
+
+    static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
+    static func requestPermission() { CGRequestScreenCaptureAccess() }
+}

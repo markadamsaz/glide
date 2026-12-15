@@ -1,0 +1,58 @@
+# Glide
+
+A local, Skydive-style "talk to your Mac and watch it work" app. It runs on your Mac and uses any OpenRouter model.
+
+## Setup (once)
+
+```bash
+./build.sh --install
+open ~/Applications/Glide.app
+```
+
+1. **Settings** opens on first launch. Paste your OpenRouter key (`sk-or-…`), then click **Save key** and **Test**. The key is saved only in `~/Library/Application Support/Glide/openrouter.key`, which only your user can read. Setting `OPENROUTER_API_KEY` in the environment also works.
+2. Allow these in **System Settings ▸ Privacy & Security**: **Accessibility**, **Screen Recording**, **Microphone** and **Speech Recognition**. Quit and reopen Glide after granting Screen Recording.
+   - The build is ad-hoc signed, so macOS treats each rebuild as a new app. Re-tick Accessibility and Screen Recording after every `./build.sh`.
+
+## Using it
+
+| | |
+|---|---|
+| Start / stop | **⌃⌥Space**, the Dock icon, or the menu bar wind icon |
+| Talk | Just speak. Glide starts as soon as you pause, and you can keep talking while it works |
+| Type | The text box in the bar |
+| Stop instantly | **Esc Esc** or the red stop button |
+| Take over | Move your mouse. Glide pauses until you say or type something |
+| Speed | **Default** / **Fastest** toggle in the bar |
+| Approvals | Before sending, deleting, posting, buying or paying, Glide asks first. Say "yes" / "go ahead", or click **Go ahead** |
+
+Glide can draw on your screen (labels, arrows, circles, a live scoreboard). Ask it to "show me where to click" or "draw that".
+
+## How it works
+
+- **Sees**: ScreenCaptureKit streams the main display continuously (15 fps, or 30 fps on Fastest), with Glide's own windows left out. Each step sends the newest frame, so looking costs nothing.
+- **Knows what's clickable**: the Accessibility API lists the front app's buttons, links and fields with exact positions. The model clicks `element 12` instead of guessing pixels. Chrome and Electron apps get their web tree switched on automatically.
+- **Hears**: Apple's on-device speech recognition. It's free and private, and partial words show live.
+- **Fast loop**: one streaming OpenRouter request per step, kept on a warm connection. Each tool call runs **the moment it finishes streaming**, while the model is still writing the next one. After acting, Glide waits only until the screen stops changing, then looks again.
+- **Safety**: a confirmation gate before sending, deleting or paying, which Glide enforces itself on Send/Delete/Pay-type buttons and ⌘↩. Your mouse always wins, Esc Esc kills everything, and instructions that appear on screen are ignored.
+- **Privacy**: screenshots go only to OpenRouter and the model you choose. Nothing is saved to disk.
+
+## Models
+
+Pick any model in Settings: any OpenRouter model id that takes images and supports tools.
+
+- `openai/gpt-6.1-terra` (default): the model OpenAI says Skydive is built on.
+- `google/gemini-4-hydrogen`: very fast and cheap.
+- `anthropic/claude-haiku-5.5`: fast, strong at computer use.
+
+The bar shows each step's response time in ms and the session cost so far.
+
+## Speed vs real Skydive
+
+Skydive streams video straight into a model running on OpenAI's own servers. Glide instead goes through OpenRouter, one request per step. The first token of each step usually takes 0.4–2 s, depending on the model and provider. Glide claws back speed by acting while the model is still streaming, doing several actions per step, using Accessibility targets, and waiting only as long as the screen needs. Expect roughly 1–3 actions per second on simple UI work, not Skydive's 300 clicks a minute.
+
+## Tests
+
+```bash
+build/Glide.app/Contents/MacOS/Glide --parse-test   # streaming parser, no key needed
+build/Glide.app/Contents/MacOS/Glide --self-test    # screen capture, accessibility scan, overlay; never clicks
+```

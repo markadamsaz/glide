@@ -1,0 +1,609 @@
+import AppKit
+import AVFoundation
+
+/// The brain: watches the screen, listens, and drives the computer through OpenRouter.
+final class Agent: NSObject, AVSpeechSynthesizerDelegate {
+    let hud = HUDController()
+    var m: HUDModel { hud.model }
+    let capture = ScreenCapture()
+    let ax = AXScanner()
+    let overlay = OverlayController()
+    let client = OpenRouterClient()
+    let settings = Settings.shared
+    let monitor = UserInputMonitor()
+    private let tts = AVSpeechSynthesizer()
+    private var voice: Voice?
+
+    private(set) var sessionActive = false
+    private var history: [[String: Any]] = []
+    private var requests: [String] = []          // everything the user asked this session
+    private var inbox: [String] = []             // main thread only
+    private var loopTask: Task<Void, Never>?
+    private var streamTask: Task<Void, Error>?
+    private let flagLock = NSLock()
+    private var _interrupt = false
+    private var interrupt: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _interrupt }
+        set { flagLock.lock(); _interrupt = newValue; flagLock.unlock() }
+    }
+    private var confirmResolver: ((Bool) -> Void)?
+    private var approvedUntil: CFAbsoluteTime = 0
+    private var tookOver = false
+    private var drawings: [String: Drawing] = [:]  // runner queue only
+    private var drawCounter = 0
+
+    override init() {
+        super.init()
+        tts.delegate = self
+        m.onSubmit = { [weak self] t in self?.userInput(t, spoken: false) }
+        m.onStop = { [weak self] in self?.stopSession() }
+        m.onConfirm = { [weak self] ok in self?.resolveConfirm(ok) }
+        m.onToggleMic = { [weak self] in self?.toggleMic() }
+        monitor.onDoubleEscape = { [weak self] in DispatchQueue.main.async { self?.stopSession() } }
+        monitor.onUserMouse = { [weak self] in DispatchQueue.main.async { self?.userTookOver() } }
+        monitor.isOwnUI = { [weak self] p in self?.hud.globalFrame.insetBy(dx: -4, dy: -4).contains(p) ?? false }
+    }
+
+    // MARK: session
+
+    func toggleSession() { sessionActive ? stopSession() : startSession() }
+
+    func startSession() {
+        guard !sessionActive else { hud.show(); return }
+        sessionActive = true
+        history = []; requests = []; inbox = []
+        ActionRunner.queue.async { self.drawings.removeAll() }
+        m.set { $0.reply = ""; $0.heard = ""; $0.activity = ""; $0.state = .idle; $0.confirmText = nil }
+        hud.show()
+        overlay.show()
+
+        if settings.apiKey.isEmpty {
+            m.set { $0.state = .error; $0.reply = "Add your OpenRouter API key in Settings (menu bar ▸ Glide ▸ Settings…)." }
+            NotificationCenter.default.post(name: .glideOpenSettings, object: nil)
+        } else {
+            client.warmUp(key: settings.apiKey)
+        }
+        if !AXScanner.hasPermission {
+            AXScanner.requestPermission()
+            m.set { $0.reply = "Glide needs Accessibility permission to click and type. Turn it on in System Settings, then start again." }
+        }
+        monitor.start()
+        Task {
+            do {
+                try await capture.start(width: settings.speed.imageWidth, fps: settings.speed.captureFPS)
+            } catch {
+                ScreenCapture.requestPermission()
+                m.set { $0.state = .error; $0.reply = "Glide needs Screen Recording permission to see your screen. Turn it on in System Settings ▸ Privacy & Security, then restart Glide." }
+            }
+        }
+        if settings.voiceEnabled { startVoice() } else { m.set { $0.micOn = false } }
+        if m.state != .error { m.set { $0.state = self.settings.voiceEnabled ? .listening : .idle } }
+    }
+
+    func stopSession() {
+        guard sessionActive else { return }
+        sessionActive = false
+        interrupt = true
+        streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
+        resolveConfirm(false)
+        voice?.stop()
+        tts.stopSpeaking(at: .immediate)
+        monitor.stop()
+        overlay.hide()
+        hud.hide()
+        Task { await capture.stop() }
+        m.set { $0.state = .idle; $0.confirmText = nil }
+    }
+
+    private func startVoice() {
+        Voice.requestPermissions { [weak self] ok in
+            guard let self, self.sessionActive else { return }
+            guard ok else {
+                self.m.set { $0.micOn = false; $0.reply = "Microphone or Speech Recognition permission is off, so type instead (or allow it in System Settings)." }
+                return
+            }
+            let v = self.voice ?? Voice()
+            v.silenceGap = self.settings.speed.silenceGap
+            v.onPartial = { [weak self] t in self?.m.set { $0.heard = t } }
+            v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true) }
+            v.onError = { [weak self] e in self?.m.set { $0.reply = e } }
+            self.voice = v
+            v.start()
+            self.m.set { $0.micOn = true }
+        }
+    }
+
+    private func toggleMic() {
+        if voice?.running == true { voice?.stop(); settings.voiceEnabled = false; m.set { $0.micOn = false } }
+        else { settings.voiceEnabled = true; startVoice() }
+    }
+
+    private func userTookOver() {
+        guard sessionActive, m.state == .thinking || m.state == .acting else { return }
+        interrupt = true
+        tookOver = true
+        streamTask?.cancel()
+        m.set { $0.state = .paused; $0.activity = "Say or type to continue" }
+    }
+
+    // MARK: input
+
+    func userInput(_ text: String, spoken: Bool) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, sessionActive else { return }
+        m.set { $0.heard = t }
+        if confirmResolver != nil {
+            let low = t.lowercased()
+            if low.range(of: #"^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|confirm|approved?|go for it|please do)\b"#, options: .regularExpression) != nil {
+                resolveConfirm(true); return
+            }
+            resolveConfirm(false)
+            if low.range(of: #"^(no|nope|cancel|stop|don't|do not|wait|hold on)\b"#, options: .regularExpression) != nil { return }
+        }
+        inbox.append(t)
+        requests.append(t)
+        if loopTask != nil {
+            // New words while working: drop whatever the model was about to do and re-plan with them.
+            interrupt = true
+            if m.state == .thinking { streamTask?.cancel() }
+        } else {
+            startLoop()
+        }
+    }
+
+    private func resolveConfirm(_ ok: Bool) {
+        guard let r = confirmResolver else { return }
+        confirmResolver = nil
+        if ok { approvedUntil = CFAbsoluteTimeGetCurrent() + 20 }
+        m.set { $0.confirmText = nil; $0.state = .acting }
+        r(ok)
+    }
+
+    // MARK: loop
+
+    private func startLoop() {
+        loopTask = Task.detached(priority: .userInitiated) { [weak self] in
+            await self?.runLoop()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.loopTask = nil
+                if self.sessionActive && self.m.state != .paused && self.m.state != .error {
+                    self.m.set { $0.state = self.voice?.running == true ? .listening : .idle; $0.activity = "" }
+                }
+                if self.sessionActive && !self.inbox.isEmpty { self.startLoop() } // words that arrived as it ended
+            }
+        }
+    }
+
+    private func runLoop() async {
+        var steps = 0
+        var retriedPlain = false
+        while sessionActive, !Task.isCancelled {
+            let (newWords, wasTakeover, asked) = await MainActor.run { () -> ([String], Bool, [String]) in
+                let w = self.inbox; self.inbox = []
+                let t = self.tookOver; self.tookOver = false
+                self.interrupt = false
+                return (w, t, self.requests)
+            }
+            if steps == 0 && newWords.isEmpty { return }
+            let speed = settings.speed
+
+            // 1. Look.
+            let obs = observe(speed: speed, asked: asked)
+            var text = ""
+            if wasTakeover { text += "(The user grabbed the mouse for a moment, so things may have changed.)\n" }
+            if !newWords.isEmpty { text += "USER SAID: \(newWords.joined(separator: " … "))\n\n" }
+            text += obs.text
+            var content: [[String: Any]] = [["type": "text", "text": text]]
+            if let jpg = obs.jpeg {
+                content.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpg.base64EncodedString())"]])
+            }
+            stripOldScreenshots()
+            history.append(["role": "user", "content": content])
+            trimHistory()
+
+            // 2. Think, acting on each tool call the moment it has streamed in.
+            m.set { $0.state = .thinking }
+            let runner = ActionRunner(agent: self)
+            let parser = SSEToolParser()
+            let t0 = CFAbsoluteTimeGetCurrent()
+            var firstAt: CFAbsoluteTime = 0
+            var replyBuf = ""
+            parser.onText = { [weak self] chunk in
+                if firstAt == 0 { firstAt = CFAbsoluteTimeGetCurrent() }
+                replyBuf += chunk
+                let shown = replyBuf
+                self?.m.set { $0.reply = shown }
+            }
+            parser.onToolCall = { call in
+                if firstAt == 0 { firstAt = CFAbsoluteTimeGetCurrent() }
+                runner.enqueue(call)
+            }
+            var body = requestBody(speed: speed)
+            if retriedPlain { body["reasoning"] = nil; body["parallel_tool_calls"] = nil }
+            let key = settings.apiKey
+            let task = Task { try await self.client.stream(body: body, key: key, parser: parser) }
+            streamTask = task
+            var failure: Error?
+            do { try await task.value } catch { failure = error }
+            streamTask = nil
+            parser.flushAll()
+            await runner.drain()
+            let res = parser.result
+            if firstAt > 0 { let ms = Int((firstAt - t0) * 1000); m.set { $0.lastStepMs = ms } }
+
+            // 3. Remember what happened (tool calls must be paired with results).
+            if !res.text.isEmpty || !res.toolCalls.isEmpty {
+                var asst: [String: Any] = ["role": "assistant", "content": res.text]
+                if !res.toolCalls.isEmpty {
+                    asst["tool_calls"] = res.toolCalls.map {
+                        ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.arguments]] as [String: Any]
+                    }
+                }
+                history.append(asst)
+                for c in res.toolCalls {
+                    history.append(["role": "tool", "tool_call_id": c.id, "content": runner.result(for: c.id)])
+                }
+            }
+            if res.cost > 0 { m.set { $0.cost += res.cost } }
+            if !res.text.isEmpty && res.toolCalls.isEmpty { speak(res.text) }
+
+            if let failure, !(failure is CancellationError), (failure as? URLError)?.code != .cancelled {
+                let msg = failure.localizedDescription
+                if !retriedPlain, msg.contains("400") || msg.lowercased().contains("reasoning") || msg.lowercased().contains("parameter") {
+                    retriedPlain = true
+                    if history.last?["role"] as? String == "user" { history.removeLast() }
+                    await MainActor.run { self.inbox.insert(contentsOf: newWords, at: 0) }
+                    continue
+                }
+                m.set { $0.state = .error; $0.reply = msg }
+                return
+            }
+            if !sessionActive { return }
+            let paused = await MainActor.run { self.m.state == .paused }
+            if paused { return }
+            let pendingWords = await MainActor.run { !self.inbox.isEmpty }
+            if (runner.finished || res.toolCalls.isEmpty) && !pendingWords { return }
+
+            steps += 1
+            if steps >= 150 { m.set { $0.reply = "Stopped after 150 steps. Tell me how to continue." }; return }
+
+            // 4. Let the screen settle before looking again.
+            m.set { $0.state = .acting }
+            await capture.waitForSettle(min: speed.minSettle, quiet: speed.quietWindow, max: speed.maxSettle)
+        }
+    }
+
+    private func requestBody(speed: SpeedMode) -> [String: Any] {
+        [
+            "model": settings.model,
+            "messages": [["role": "system", "content": Prompt.system]] + history,
+            "tools": Prompt.tools,
+            "tool_choice": "auto",
+            "parallel_tool_calls": true,
+            "stream": true,
+            "max_tokens": 2000,
+            "reasoning": ["effort": speed.reasoningEffort, "exclude": true],
+            "usage": ["include": true],
+            "provider": ["sort": "latency"],
+        ]
+    }
+
+    private func stripOldScreenshots() {
+        for i in history.indices {
+            guard history[i]["role"] as? String == "user", var parts = history[i]["content"] as? [[String: Any]] else { continue }
+            if parts.contains(where: { $0["type"] as? String == "image_url" }) {
+                parts.removeAll { $0["type"] as? String == "image_url" }
+                // Old element lists are stale and long: keep only what the user said.
+                if let t = parts.first?["text"] as? String, let r = t.range(of: "\n\nSCREEN") ?? t.range(of: "SCREEN") {
+                    parts[0]["text"] = String(t[..<r.lowerBound]) + "[older screen state removed]"
+                }
+                history[i]["content"] = parts
+            }
+        }
+    }
+
+    private func trimHistory() {
+        let maxMessages = 40
+        guard history.count > maxMessages else { return }
+        var cut = history.count - maxMessages
+        while cut < history.count, history[cut]["role"] as? String != "user" { cut += 1 }
+        if cut < history.count { history.removeFirst(cut) }
+    }
+
+    // MARK: observing
+
+    private struct Observation { let jpeg: Data?; let text: String }
+
+    private func observe(speed: SpeedMode, asked requests: [String]) -> Observation {
+        let jpeg = capture.latestJPEG(quality: speed.jpegQuality)
+        let scan = ax.scan(budget: speed.axBudget, visible: capture.displayBounds)
+        let img = capture.imageSize
+        let cur = capture.toImage(Input.cursor)
+        let f = DateFormatter(); f.dateFormat = "EEE d MMM yyyy, HH:mm:ss"
+        var s = "SCREEN at \(f.string(from: Date()))\n"
+        if jpeg != nil {
+            s += "Screenshot attached: \(Int(img.width))x\(Int(img.height)) px. All x,y you use are in these pixels.\n"
+        } else {
+            s += "No screenshot available (Screen Recording permission missing?). Rely on the element list.\n"
+        }
+        s += "Cursor: \(Int(cur.x)),\(Int(cur.y))\n"
+        s += "Frontmost app: \(scan.app)\(scan.window.isEmpty ? "" : " — window \"\(scan.window)\"")\n"
+        if scan.elements.isEmpty {
+            s += "Clickable elements: none found (use x,y from the screenshot).\n"
+        } else {
+            s += "Clickable elements [id] role \"label\" @center x,y (w×h):\n"
+            for e in scan.elements {
+                let r = capture.toImage(e.frame)
+                s += "[\(e.id)] \(e.role) \"\(e.label)\" @\(Int(r.midX)),\(Int(r.midY)) (\(Int(r.width))×\(Int(r.height)))\n"
+            }
+            if scan.truncated { s += "(list cut short; more items exist)\n" }
+        }
+        let ds = runnerDrawingsSummary()
+        s += ds.isEmpty ? "Your drawings on screen: none\n" : "Your drawings on screen (invisible in the screenshot):\n\(ds)\n"
+        if requests.count > 1 {
+            s += "Everything the user asked this session, oldest first: " + requests.suffix(8).map { "\"\($0)\"" }.joined(separator: "; ") + "\n"
+        }
+        return Observation(jpeg: jpeg, text: s)
+    }
+
+    private func runnerDrawingsSummary() -> String {
+        ActionRunner.queue.sync { drawings.values.sorted { $0.id < $1.id }.map { "- " + $0.summary }.joined(separator: "\n") }
+    }
+
+    // MARK: actions (run on ActionRunner.queue)
+
+    private static let sensitive = try! NSRegularExpression(
+        pattern: #"\b(send|delete|remove|erase|trash|pay|payment|buy|purchase|place order|order now|checkout|check out|transfer|submit|publish|post|tweet|empty|sign out|log out|unsubscribe|uninstall)\b"#,
+        options: [.caseInsensitive])
+
+    private func isSensitive(_ s: String?) -> Bool {
+        guard let s, !s.isEmpty else { return false }
+        return Self.sensitive.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    private var recentlyApproved: Bool { CFAbsoluteTimeGetCurrent() < approvedUntil }
+
+    /// Blocks the action queue until you approve or decline (or 60 s pass).
+    func askConfirm(_ what: String) -> Bool {
+        if recentlyApproved { return true }
+        let sem = DispatchSemaphore(value: 0)
+        var answer = false
+        DispatchQueue.main.async {
+            self.confirmResolver = { ok in answer = ok; sem.signal() }
+            self.m.set { $0.state = .confirming; $0.confirmText = what }
+            NSSound(named: "Tink")?.play()
+        }
+        if sem.wait(timeout: .now() + 60) == .timedOut {
+            DispatchQueue.main.async { self.resolveConfirm(false) }
+            return false
+        }
+        return answer
+    }
+
+    var shouldSkip: Bool { interrupt || !sessionActive }
+
+    func execute(_ call: ToolCall) -> (result: String, finished: Bool) {
+        let a = call.args
+        let speed = settings.speed
+        let glide = speed.cursorGlide / max(0.25, settings.mouseSpeed)
+        func num(_ k: String) -> CGFloat? {
+            if let d = a[k] as? Double { return CGFloat(d) }
+            if let i = a[k] as? Int { return CGFloat(i) }
+            if let s = a[k] as? String, let d = Double(s) { return CGFloat(d) }
+            return nil
+        }
+        func point(_ xk: String = "x", _ yk: String = "y") -> CGPoint? {
+            guard let x = num(xk), let y = num(yk) else { return nil }
+            return capture.toGlobal(CGPoint(x: x, y: y))
+        }
+        func target() -> (CGPoint, String?)? {
+            if let id = num("element").map({ Int($0) }), let e = ax.lastElements[id] {
+                return (CGPoint(x: e.frame.midX, y: e.frame.midY), e.label)
+            }
+            if let p = point() { return (p, nil) }
+            return nil
+        }
+        func act(_ label: String) { m.set { $0.state = .acting; $0.activity = label } }
+        func avoidHUD(_ p: CGPoint) { if hud.globalFrame.insetBy(dx: -6, dy: -6).contains(p) { hud.setClickThrough(true); usleep(20_000) } }
+
+        switch call.name {
+        case "click":
+            guard let (p, label0) = target() else { return ("error: give element or x,y", false) }
+            let label = label0 ?? ax.labelAt(p)
+            if isSensitive(label) && !recentlyApproved {
+                if !askConfirm("Click “\(label ?? "this")”?") { return ("The user said NO to clicking \"\(label ?? "")\". Do not do it; ask what they want instead.", true) }
+            }
+            if shouldSkip { return ("skipped: interrupted by the user", false) }
+            let button: CGMouseButton = (a["button"] as? String) == "right" ? .right : .left
+            let count = Int(num("clicks") ?? 1)
+            var flags: CGEventFlags = []
+            for mod in (a["modifiers"] as? [String]) ?? [] {
+                switch mod.lowercased() {
+                case "cmd", "command": flags.insert(.maskCommand)
+                case "shift": flags.insert(.maskShift)
+                case "alt", "option": flags.insert(.maskAlternate)
+                case "ctrl", "control": flags.insert(.maskControl)
+                default: break
+                }
+            }
+            act("Clicking \(label.map { "“\($0.prefix(30))”" } ?? "")")
+            avoidHUD(p)
+            overlay.ripple(at: p)
+            Input.click(at: p, button: button, count: count, flags: flags, glide: glide)
+            hud.setClickThrough(false)
+            let ip = capture.toImage(p)
+            return ("clicked \(Int(ip.x)),\(Int(ip.y))\(label.map { " on \"\($0.prefix(40))\"" } ?? "")", false)
+
+        case "move":
+            guard let (p, _) = target() else { return ("error: give element or x,y", false) }
+            Input.move(to: p, duration: glide)
+            return ("moved", false)
+
+        case "drag":
+            guard let p1 = point("x", "y"), let p2 = point("to_x", "to_y") else { return ("error: need x,y,to_x,to_y", false) }
+            act("Dragging")
+            avoidHUD(p1); avoidHUD(p2)
+            Input.drag(from: p1, to: p2, glide: glide)
+            hud.setClickThrough(false)
+            return ("dragged", false)
+
+        case "scroll":
+            let p = target()?.0 ?? capture.toGlobal(CGPoint(x: capture.imageSize.width / 2, y: capture.imageSize.height / 2))
+            let dy = Int(num("dy") ?? 0), dx = Int(num("dx") ?? 0)
+            act("Scrolling")
+            Input.scroll(at: p, dx: dx, dy: dy, glide: glide)
+            return ("scrolled dx=\(dx) dy=\(dy)", false)
+
+        case "type":
+            let text = a["text"] as? String ?? ""
+            act("Typing")
+            Input.type(text, fast: speed == .fastest)
+            if (a["submit"] as? Bool) == true { Input.key("return") }
+            return ("typed \(text.count) characters", false)
+
+        case "key":
+            let keys = a["keys"] as? String ?? ""
+            let low = keys.lowercased()
+            if (low.contains("cmd") || low.contains("ctrl")) && (low.hasSuffix("return") || low.hasSuffix("enter")) && !recentlyApproved {
+                if !askConfirm("Press \(keys) (this often sends)?") { return ("The user said NO. Do not send.", true) }
+            }
+            act("Pressing \(keys)")
+            Input.key(keys, repeatCount: Int(num("repeat") ?? 1))
+            return ("pressed \(keys)", false)
+
+        case "open_app":
+            let name = a["name"] as? String ?? ""
+            act("Opening \(name)")
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-a", name]
+            do { try p.run(); p.waitUntilExit() } catch { return ("error: \(error.localizedDescription)", false) }
+            return (p.terminationStatus == 0 ? "opened \(name)" : "error: no app called \(name)", false)
+
+        case "open_url":
+            guard let s = a["url"] as? String, let url = URL(string: s.contains("://") ? s : "https://\(s)") else { return ("error: bad url", false) }
+            act("Opening \(url.host ?? s)")
+            NSWorkspace.shared.open(url)
+            return ("opened \(url.absoluteString)", false)
+
+        case "wait":
+            let ms = min(5000, max(0, Int(num("ms") ?? 500)))
+            usleep(useconds_t(ms * 1000))
+            return ("waited \(ms) ms", false)
+
+        case "draw":
+            return (draw(a, num: num), false)
+
+        case "clear_drawings":
+            let id = a["id"] as? String
+            if let id { drawings[id] = nil } else { drawings.removeAll() }
+            overlay.clear(id)
+            return ("cleared \(id ?? "all")", false)
+
+        case "say":
+            let text = a["text"] as? String ?? ""
+            m.set { $0.reply = text }
+            speak(text)
+            return ("said it", false)
+
+        case "confirm":
+            let what = a["action"] as? String ?? "Continue?"
+            return askConfirm(what) ? ("APPROVED by the user. Go ahead now.", false) : ("DECLINED by the user. Do not do it.", true)
+
+        case "done":
+            let summary = a["summary"] as? String ?? ""
+            if !summary.isEmpty { m.set { $0.reply = summary }; speak(summary) }
+            return ("ok", true)
+
+        default:
+            return ("error: unknown tool \(call.name)", false)
+        }
+    }
+
+    private func draw(_ a: [String: Any], num: (String) -> CGFloat?) -> String {
+        guard let shape = Drawing.Kind(rawValue: (a["shape"] as? String ?? "").lowercased()) else { return "error: unknown shape" }
+        drawCounter += 1
+        let id = (a["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "d\(drawCounter)"
+        func g(_ x: CGFloat, _ y: CGFloat) -> CGPoint { capture.toGlobal(CGPoint(x: x, y: y)) }
+        let s = 1 / capture.scale
+        var d = Drawing(id: id, kind: shape, points: [])
+        d.color = NSColor.named(a["color"] as? String)
+        d.text = a["text"] as? String ?? ""
+        d.fontSize = (num("size") ?? 30) * max(1, s * 0.75)
+        d.lineWidth = num("line_width") ?? 4
+        switch shape {
+        case .text:
+            guard let x = num("x"), let y = num("y") else { return "error: need x,y" }
+            d.points = [g(x, y)]
+        case .arrow, .line:
+            guard let x = num("x"), let y = num("y"), let x2 = num("to_x"), let y2 = num("to_y") else { return "error: need x,y,to_x,to_y" }
+            d.points = [g(x, y), g(x2, y2)]
+        case .circle:
+            guard let x = num("x"), let y = num("y") else { return "error: need x,y" }
+            d.points = [g(x, y)]
+            d.radius = (num("radius") ?? 40) * s
+        case .rect, .highlight:
+            guard let x = num("x"), let y = num("y"), let w = num("width"), let h = num("height") else { return "error: need x,y,width,height" }
+            d.points = [g(x, y)]
+            d.size = CGSize(width: w * s, height: h * s)
+        case .freehand:
+            let pts = (a["points"] as? [[Any]]) ?? []
+            d.points = pts.compactMap { p in
+                guard p.count >= 2, let x = (p[0] as? Double) ?? (p[0] as? Int).map(Double.init),
+                      let y = (p[1] as? Double) ?? (p[1] as? Int).map(Double.init) else { return nil }
+                return g(CGFloat(x), CGFloat(y))
+            }
+            if d.points.count < 2 { return "error: need points [[x,y],...]" }
+        }
+        drawings[id] = d
+        overlay.add(d)
+        m.set { $0.state = .acting; $0.activity = "Drawing" }
+        return "drew \(shape.rawValue) id=\(id)"
+    }
+
+    private func speak(_ text: String) {
+        guard settings.speakReplies, !text.isEmpty else { return }
+        DispatchQueue.main.async {
+            self.voice?.muted = true
+            let u = AVSpeechUtterance(string: text)
+            u.rate = 0.55
+            self.tts.speak(u)
+        }
+    }
+
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) { voice?.muted = false }
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) { voice?.muted = false }
+}
+
+/// Runs tool calls one after another on a background queue while the model keeps streaming.
+final class ActionRunner {
+    static let queue = DispatchQueue(label: "glide.actions", qos: .userInteractive)
+    private unowned let agent: Agent
+    private var results: [String: String] = [:]
+    private(set) var finished = false
+
+    init(agent: Agent) { self.agent = agent }
+
+    func enqueue(_ call: ToolCall) {
+        Self.queue.async {
+            if self.finished || self.agent.shouldSkip {
+                self.results[call.id] = "skipped: interrupted by the user"
+                return
+            }
+            let (r, fin) = self.agent.execute(call)
+            self.results[call.id] = r
+            if fin { self.finished = true }
+        }
+    }
+
+    func drain() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in Self.queue.async { c.resume() } }
+    }
+
+    func result(for id: String) -> String { Self.queue.sync { results[id] ?? "skipped" } }
+}
+
+extension Notification.Name {
+    static let glideOpenSettings = Notification.Name("glideOpenSettings")
+}

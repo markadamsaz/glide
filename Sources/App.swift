@@ -1,0 +1,160 @@
+import AppKit
+import Carbon.HIToolbox
+import SwiftUI
+
+/// Global ⌃⌥Space hotkey via Carbon (no extra permission needed).
+final class HotKey {
+    private var ref: EventHotKeyRef?
+    private var handlerRef: EventHandlerRef?
+    fileprivate static var action: (() -> Void)?
+
+    init(keyCode: UInt32 = UInt32(kVK_Space), modifiers: UInt32 = UInt32(controlKey | optionKey), action: @escaping () -> Void) {
+        HotKey.action = action
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            DispatchQueue.main.async { HotKey.action?() }
+            return noErr
+        }, 1, &spec, nil, &handlerRef)
+        let id = EventHotKeyID(signature: OSType(0x474C4445), id: 1) // 'GLDE'
+        RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref)
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var s = Settings.shared
+    @State private var keyStatus = ""
+    @State private var keyDraft = ""
+    let client: OpenRouterClient
+
+    var body: some View {
+        Form {
+            Section("OpenRouter") {
+                SecureField("API key (sk-or-…)", text: $keyDraft)
+                    .onAppear { keyDraft = s.apiKey }
+                HStack {
+                    Button("Save key") { s.apiKey = keyDraft; test() }
+                    Button("Test") { test() }
+                    Text(keyStatus).font(.caption).foregroundStyle(.secondary)
+                }
+                Text("Stored only on this Mac in ~/Library/Application Support/Glide (readable by you only).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Model") {
+                TextField("OpenRouter model id", text: $s.model)
+                Picker("Presets", selection: $s.model) {
+                    ForEach(Settings.modelPresets, id: \.id) { p in Text("\(p.id) — \(p.note)").tag(p.id) }
+                    if !Settings.modelPresets.contains(where: { $0.id == s.model }) { Text(s.model).tag(s.model) }
+                }
+                Text("Any OpenRouter model that takes images and supports tools will work.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Behaviour") {
+                Picker("Speed", selection: $s.speed) { ForEach(SpeedMode.allCases) { Text($0.rawValue).tag($0) } }
+                    .pickerStyle(.segmented)
+                HStack {
+                    Text("Mouse speed")
+                    Slider(value: $s.mouseSpeed, in: 0.25...2.0)
+                    Text(String(format: "%.2g×", s.mouseSpeed)).monospacedDigit().frame(width: 40)
+                }
+                Toggle("Listen to my voice", isOn: $s.voiceEnabled)
+                Toggle("Speak replies out loud", isOn: $s.speakReplies)
+            }
+            Section("Controls") {
+                Text("⌃⌥Space start/stop  •  Esc Esc stop  •  move the mouse to take over  •  click the Dock icon to open the bar")
+                    .font(.caption)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 520)
+    }
+
+    private func test() {
+        keyStatus = "Checking…"
+        let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { let r = await client.check(key: k); await MainActor.run { keyStatus = r } }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let agent = Agent()
+    private var status: NSStatusItem!
+    private var hotkey: HotKey?
+    private var settingsWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        NSApp.applicationIconImage = Self.icon()
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        status.button?.image = NSImage(systemSymbolName: "wind", accessibilityDescription: "Glide")
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Start / Stop  (⌃⌥Space)", action: #selector(toggle), keyEquivalent: "")
+        menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: "Permissions…", action: #selector(openPermissions), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Glide", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.items.forEach { $0.target = $0.action == #selector(NSApplication.terminate(_:)) ? nil : self }
+        status.menu = menu
+        hotkey = HotKey { [weak self] in self?.agent.toggleSession() }
+        NotificationCenter.default.addObserver(forName: .glideOpenSettings, object: nil, queue: .main) { [weak self] _ in
+            self?.openSettings()
+        }
+        // Ask for everything up front so the first session just works.
+        if !AXScanner.hasPermission { AXScanner.requestPermission() }
+        if !ScreenCapture.hasPermission { ScreenCapture.requestPermission() }
+        if Settings.shared.apiKey.isEmpty { openSettings() } else { agent.startSession() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        agent.startSession() // clicking the Dock icon opens the bar
+        return false
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    @objc func toggle() { agent.toggleSession() }
+
+    @objc func openSettings() {
+        if settingsWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 520),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.title = "Glide Settings"
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: SettingsView(client: agent.client))
+            w.center()
+            settingsWindow = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func openPermissions() {
+        let panes = ["Privacy_Accessibility", "Privacy_ScreenCapture", "Privacy_Microphone", "Privacy_SpeechRecognition"]
+        let missing = panes.filter {
+            switch $0 {
+            case "Privacy_Accessibility": return !AXScanner.hasPermission
+            case "Privacy_ScreenCapture": return !ScreenCapture.hasPermission
+            default: return false
+            }
+        }
+        let pane = missing.first ?? panes[0]
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+
+    static func icon() -> NSImage {
+        let img = NSImage(size: NSSize(width: 512, height: 512))
+        img.lockFocus()
+        let r = NSRect(x: 40, y: 40, width: 432, height: 432)
+        NSGradient(colors: [NSColor(srgbRed: 0.35, green: 0.55, blue: 1, alpha: 1),
+                            NSColor(srgbRed: 0.62, green: 0.32, blue: 0.98, alpha: 1)])!
+            .draw(in: NSBezierPath(roundedRect: r, xRadius: 100, yRadius: 100), angle: -45)
+        if let sym = NSImage(systemSymbolName: "wind", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 230, weight: .semibold)) {
+            let tinted = NSImage(size: sym.size, flipped: false) { rect in
+                sym.draw(in: rect); NSColor.white.set(); rect.fill(using: .sourceAtop); return true
+            }
+            let s = tinted.size
+            tinted.draw(in: NSRect(x: 256 - s.width / 2, y: 256 - s.height / 2, width: s.width, height: s.height))
+        }
+        img.unlockFocus()
+        return img
+    }
+}

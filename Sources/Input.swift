@@ -1,0 +1,206 @@
+import AppKit
+import Carbon.HIToolbox
+
+/// Synthetic mouse and keyboard. Every event is tagged so the monitor can tell Glide's input from yours.
+enum Input {
+    static let tag: Int64 = 0x611DE
+    private static let src = CGEventSource(stateID: .hidSystemState)
+
+    private static func post(_ e: CGEvent?) {
+        guard let e else { return }
+        e.setIntegerValueField(.eventSourceUserData, value: tag)
+        e.post(tap: .cghidEventTap)
+    }
+
+    static var cursor: CGPoint { CGEvent(source: nil)?.location ?? .zero }
+
+    /// Glides the visible cursor to `to` so you can follow what is happening.
+    static func move(to p: CGPoint, duration: Double, dragging button: CGMouseButton? = nil) {
+        let from = cursor
+        let steps = duration < 0.01 ? 1 : max(2, Int(duration * 120))
+        let type: CGEventType = button == nil ? .mouseMoved : (button == .right ? .rightMouseDragged : .leftMouseDragged)
+        for i in 1...steps {
+            let t = Double(i) / Double(steps)
+            let e = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2 // ease in-out
+            let q = CGPoint(x: from.x + (p.x - from.x) * e, y: from.y + (p.y - from.y) * e)
+            post(CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: q, mouseButton: button ?? .left))
+            if steps > 1 { usleep(useconds_t(duration / Double(steps) * 1e6)) }
+        }
+    }
+
+    static func click(at p: CGPoint, button: CGMouseButton = .left, count: Int = 1, flags: CGEventFlags = [], glide: Double) {
+        move(to: p, duration: glide)
+        let (down, up): (CGEventType, CGEventType) = button == .right ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
+        for n in 1...max(1, count) {
+            for t in [down, up] {
+                let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: button)
+                e?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+                e?.flags = flags
+                post(e)
+                usleep(8_000)
+            }
+            if n < count { usleep(30_000) }
+        }
+    }
+
+    static func drag(from a: CGPoint, to b: CGPoint, glide: Double) {
+        move(to: a, duration: glide)
+        post(CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: a, mouseButton: .left))
+        usleep(40_000)
+        move(to: b, duration: max(0.15, glide * 2), dragging: .left)
+        usleep(30_000)
+        post(CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: b, mouseButton: .left))
+    }
+
+    /// dy > 0 scrolls the content down (like swiping up on a trackpad). Units are lines.
+    static func scroll(at p: CGPoint, dx: Int, dy: Int, glide: Double) {
+        move(to: p, duration: glide)
+        let chunks = max(1, min(10, max(abs(dx), abs(dy)) / 3))
+        for _ in 0..<chunks {
+            let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2,
+                            wheel1: Int32(-dy / chunks), wheel2: Int32(-dx / chunks), wheel3: 0)
+            post(e)
+            usleep(12_000)
+        }
+    }
+
+    static func type(_ text: String, fast: Bool) {
+        let lines = text.components(separatedBy: "\n")
+        for (i, line) in lines.enumerated() {
+            if line.count > 40 { paste(line) } else { typeChunk(line, fast: fast) }
+            if i < lines.count - 1 { key("return") }
+        }
+    }
+
+    private static func typeChunk(_ s: String, fast: Bool) {
+        let units = Array(s.utf16)
+        var i = 0
+        let step = fast ? 6 : 3
+        while i < units.count {
+            let chunk = Array(units[i..<min(i + step, units.count)])
+            for down in [true, false] {
+                let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
+                e?.flags = []
+                chunk.withUnsafeBufferPointer { e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: $0.baseAddress) }
+                post(e)
+            }
+            i += step
+            usleep(fast ? 4_000 : 10_000)
+        }
+    }
+
+    /// Long text goes in through the clipboard (much faster), then the clipboard is put back.
+    private static func paste(_ s: String) {
+        let pb = NSPasteboard.general
+        let saved = pb.pasteboardItems?.compactMap { item -> NSPasteboardItem? in
+            let n = NSPasteboardItem()
+            for t in item.types { if let d = item.data(forType: t) { n.setData(d, forType: t) } }
+            return n
+        } ?? []
+        pb.clearContents()
+        pb.setString(s, forType: .string)
+        key("cmd+v")
+        usleep(150_000)
+        pb.clearContents()
+        if !saved.isEmpty { pb.writeObjects(saved) }
+    }
+
+    static func key(_ combo: String, repeatCount: Int = 1) {
+        let parts = combo.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+").map(String.init)
+        guard let last = parts.last, let code = keyCodes[last] ?? keyCodes[String(last.prefix(1))] else { return }
+        var flags: CGEventFlags = []
+        for m in parts.dropLast() {
+            switch m {
+            case "cmd", "command", "meta", "super", "win": flags.insert(.maskCommand)
+            case "shift": flags.insert(.maskShift)
+            case "alt", "option", "opt": flags.insert(.maskAlternate)
+            case "ctrl", "control": flags.insert(.maskControl)
+            case "fn": flags.insert(.maskSecondaryFn)
+            default: break
+            }
+        }
+        for _ in 0..<max(1, min(repeatCount, 200)) {
+            for down in [true, false] {
+                let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
+                e?.flags = flags
+                post(e)
+            }
+            usleep(6_000)
+        }
+    }
+
+    static let keyCodes: [String: CGKeyCode] = {
+        var m: [String: CGKeyCode] = [
+            "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
+            "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
+            "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34,
+            "p": 35, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46,
+            ".": 47, "`": 50,
+            "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53, "esc": 53,
+            "forwarddelete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+            "left": 123, "right": 124, "down": 125, "up": 126,
+            "arrowleft": 123, "arrowright": 124, "arrowdown": 125, "arrowup": 126,
+            "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101,
+            "f10": 109, "f11": 103, "f12": 111, "plus": 24, "minus": 27,
+        ]
+        m["capslock"] = 57
+        return m
+    }()
+}
+
+/// Watches *your* mouse and keyboard (not Glide's) so you can always take over or stop it.
+final class UserInputMonitor {
+    var onUserMouse: (() -> Void)?
+    var onDoubleEscape: (() -> Void)?
+    var isOwnUI: ((CGPoint) -> Bool)?
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var lastEsc: CFAbsoluteTime = 0
+    private var moveAccum: Double = 0
+    private var moveWindowStart: CFAbsoluteTime = 0
+    fileprivate static weak var current: UserInputMonitor?
+
+    func start() {
+        guard tap == nil else { return }
+        UserInputMonitor.current = self
+        let types: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
+        let mask = types.reduce(CGEventMask(0)) { $0 | (1 << CGEventMask($1.rawValue)) }
+        tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                                eventsOfInterest: mask, callback: { _, type, event, _ in
+            UserInputMonitor.current?.handle(type, event)
+            return Unmanaged.passUnretained(event)
+        }, userInfo: nil)
+        guard let tap else { NSLog("Glide: event tap failed (Accessibility permission?)"); return }
+        source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    func stop() {
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        tap = nil; source = nil
+    }
+
+    private func handle(_ type: CGEventType, _ e: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return
+        }
+        if e.getIntegerValueField(.eventSourceUserData) == Input.tag { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        if type != .keyDown, isOwnUI?(e.location) == true { return } // clicks on Glide's own bar
+        switch type {
+        case .keyDown:
+            if e.getIntegerValueField(.keyboardEventKeycode) == 53 {
+                if now - lastEsc < 0.7 { lastEsc = 0; onDoubleEscape?() } else { lastEsc = now }
+            }
+        case .mouseMoved, .leftMouseDragged:
+            if now - moveWindowStart > 0.3 { moveWindowStart = now; moveAccum = 0 }
+            moveAccum += abs(e.getDoubleValueField(.mouseEventDeltaX)) + abs(e.getDoubleValueField(.mouseEventDeltaY))
+            if moveAccum > 30 { moveAccum = 0; onUserMouse?() }
+        default:
+            onUserMouse?()
+        }
+    }
+}
