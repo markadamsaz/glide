@@ -1,0 +1,833 @@
+// Glide Remote: watch your Mac, talk to Glide, approve, stop. Plain JS, no frameworks.
+'use strict';
+
+const $ = (s) => document.querySelector(s);
+const app = $('#app');
+const now = () => performance.now();
+
+const S = {
+  token: localStorage.getItem('glide.token') || '',
+  speak: localStorage.getItem('glide.speak') !== '0',
+  ws: null, connected: false, everConnected: false, attempt: 0, retryTimer: null, retryAt: 0,
+  hud: {}, info: {}, items: [], font: 'Bradley Hand', cur: null, screenW: 1512,
+  fw: 0, fh: 0, decoding: false, pendingFrame: null,
+  stats: { bytes: 0, frames: 0, lat: [], rtt: 0, fps: 0, kbps: 0, lastAt: now() },
+  rec: false, tapStop: false, downAt: 0, lastReply: null, lastHeardAt: 0, localHeard: '',
+  screen: null, wakeLock: null,
+};
+
+// ---------------------------------------------------------------- screens
+
+function showScreen(name) {
+  S.screen = name;
+  document.querySelectorAll('#screens .screen').forEach((el) => el.classList.toggle('on', el.dataset.screen === name));
+  app.classList.remove('booting');
+}
+
+function toast(text, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = text; t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function banner(text) {
+  const b = $('#banner');
+  if (!text) { b.hidden = true; return; }
+  b.textContent = text; b.hidden = false;
+}
+
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+
+function deviceName() {
+  if (/iPad/.test(navigator.userAgent)) return 'iPad';
+  if (isIOS) return 'iPhone';
+  if (/Android/.test(navigator.userAgent)) return 'Android phone';
+  return 'Browser';
+}
+
+// ---------------------------------------------------------------- pairing
+
+async function pair(code) {
+  const err = $('#pair-error');
+  err.textContent = '';
+  $('#pair-btn').disabled = true;
+  showScreen('connecting');
+  $('#connecting-text').textContent = 'Pairing with your Mac…';
+  try {
+    const r = await fetch('/api/pair', {
+      method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code.replace(/[^a-z0-9]/gi, ''), name: deviceName() }),
+    });
+    let j = {};
+    try { j = await r.json(); } catch (_) { /* plain 401 from the identity check */ }
+    if (r.ok && j.token) {
+      S.token = j.token;
+      localStorage.setItem('glide.token', j.token);
+      history.replaceState(null, '', '/');
+      toast('Paired. Welcome to Glide.');
+      connect();
+      return;
+    }
+    showScreen('pair');
+    err.textContent = j.error || (r.status === 401
+      ? 'Open this page through Tailscale, signed in to the same account as your Mac.'
+      : r.status >= 500 ? "Glide isn't answering on your Mac." : "Couldn't pair. Make a new code on your Mac.");
+  } catch (_) {
+    showScreen('pair');
+    err.textContent = "Can't reach your Mac. Check that Tailscale is connected on this iPhone.";
+  } finally {
+    $('#pair-btn').disabled = false;
+  }
+}
+
+$('#pair-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const code = $('#pair-code').value.trim();
+  if (code.replace(/[^a-z0-9]/gi, '').length < 8) { $('#pair-error').textContent = 'The code has 8 letters and numbers.'; return; }
+  $('#pair-code').blur();
+  pair(code);
+});
+$('#pair-code').addEventListener('input', (e) => {
+  let v = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  if (v.length > 4) v = v.slice(0, 4) + '-' + v.slice(4);
+  e.target.value = v;
+});
+
+function forgetToken(message) {
+  S.token = '';
+  localStorage.removeItem('glide.token');
+  closeWS();
+  showScreen('pair');
+  $('#pair-error').textContent = message || '';
+}
+
+// ---------------------------------------------------------------- connection
+
+const BACKOFF = [0.5, 1, 2, 4, 8, 15];
+
+async function connect() {
+  clearTimeout(S.retryTimer);
+  if (!S.token) { showScreen('pair'); return; }
+  if (!navigator.onLine) { fail('offline'); return; }
+  if (!S.everConnected) { showScreen('connecting'); $('#connecting-text').textContent = 'Finding your Mac…'; }
+  let r;
+  try {
+    r = await fetch('/api/ping', { headers: { Authorization: 'Bearer ' + S.token }, cache: 'no-store' });
+  } catch (_) { fail('unreachable'); return; }
+  if (r.status === 401) { forgetToken('This iPhone isn\'t paired with Glide any more. Pair it again.'); return; }
+  if (!r.ok) { fail('glideoff'); return; }
+  try { const j = await r.json(); if (j.mac) $('#mac-name').textContent = j.mac; } catch (_) { /* ignore */ }
+  openWS();
+}
+
+function fail(kind) {
+  S.connected = false;
+  setDot();
+  const wait = BACKOFF[Math.min(S.attempt, BACKOFF.length - 1)];
+  S.attempt++;
+  S.retryAt = Date.now() + wait * 1000;
+  // Keep the last picture up for the first few quick retries; then show what's wrong.
+  if (S.everConnected && S.attempt <= 3 && kind !== 'offline') {
+    banner('Reconnecting…');
+    showScreen(null);
+  } else {
+    banner(null);
+    showScreen(kind);
+  }
+  S.retryTimer = setTimeout(connect, wait * 1000);
+}
+
+setInterval(() => {
+  const secs = Math.max(0, Math.ceil((S.retryAt - Date.now()) / 1000));
+  const txt = secs > 0 ? `Trying again in ${secs} s` : 'Trying again…';
+  $('#retry-text').textContent = txt;
+  $('#glideoff-retry').textContent = txt;
+}, 250);
+document.querySelectorAll('.retry').forEach((b) => b.addEventListener('click', () => { S.attempt = 0; connect(); }));
+
+function openWS() {
+  closeWS();
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
+  let ws;
+  try { ws = new WebSocket(url, ['glide.v1', 'tok.' + S.token]); } catch (_) { fail('unreachable'); return; }
+  ws.binaryType = 'arraybuffer';
+  S.ws = ws;
+  ws.onopen = () => {
+    S.connected = true; S.everConnected = true; S.attempt = 0;
+    banner(null); showScreen(null); setDot();
+    sendView();
+    keepAwake();
+  };
+  ws.onmessage = (e) => (typeof e.data === 'string' ? onText(e.data) : onFrame(e.data));
+  ws.onclose = () => {
+    if (S.ws !== ws) return;
+    S.ws = null;
+    if (S.connected) { S.connected = false; setDot(); }
+    if (S.rec) stopRec(false);
+    fail('unreachable'); // the ping in connect() works out which screen is right
+  };
+}
+
+function closeWS() {
+  if (S.ws) { const w = S.ws; S.ws = null; try { w.close(); } catch (_) { /* ignore */ } }
+  S.connected = false;
+}
+
+function send(o) {
+  if (S.ws && S.ws.readyState === 1) { S.ws.send(JSON.stringify(o)); return true; }
+  return false;
+}
+
+function sendView() {
+  const r = $('#stage').getBoundingClientRect();
+  send({ t: 'view', w: Math.round(Math.max(r.width, r.height * 1.5)), dpr: Math.min(3, devicePixelRatio || 2), visible: !document.hidden });
+}
+
+document.addEventListener('visibilitychange', () => {
+  sendView();
+  if (!document.hidden) {
+    if (!S.ws && S.token) { S.attempt = 0; connect(); }
+    keepAwake();
+  } else if (S.rec) { stopRec(false); }
+});
+window.addEventListener('online', () => { S.attempt = 0; connect(); });
+window.addEventListener('offline', () => fail('offline'));
+
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !document.hidden && !S.wakeLock) { S.wakeLock = await navigator.wakeLock.request('screen'); S.wakeLock.onrelease = () => { S.wakeLock = null; }; } } catch (_) { /* optional */ }
+}
+
+// ---------------------------------------------------------------- messages
+
+function onText(raw) {
+  let m;
+  try { m = JSON.parse(raw); } catch (_) { return; }
+  switch (m.t) {
+    case 'hello': S.screenW = m.w || S.screenW; $('#mac-name').textContent = m.mac || 'Mac'; break;
+    case 'hud': renderHUD(m); break;
+    case 'info': renderInfo(m); break;
+    case 'draw': S.items = m.items || []; S.font = m.font || S.font; inkDirty = true; break;
+    case 'cur': S.cur = m; inkDirty = true; break;
+    case 'pong': S.stats.rtt = now() - m.c; setDot(); break;
+    case 'notice': toast(m.text, 3500); break;
+    case 'transcribing': setHint('Understanding…'); break;
+    case 'heard':
+      setHint('');
+      $('#mic').classList.remove('busy');
+      if (m.empty) toast("Didn't catch that. Try again.");
+      break;
+  }
+}
+
+const LABELS = { idle: 'Ready', listening: 'Listening', thinking: 'Thinking', acting: 'Acting', confirming: 'Needs you', paused: 'Paused', error: 'Problem' };
+
+function renderHUD(h) {
+  const first = S.lastReply === null;
+  S.hud = h;
+  const pill = $('#pill');
+  if (pill.dataset.state !== h.state) { pill.dataset.state = h.state; $('#pill-label').textContent = LABELS[h.state] || h.label; }
+  $('#activity').textContent = h.activity || '';
+  if (!S.rec) {
+    const heard = $('#heard');
+    heard.classList.remove('live');
+    heard.textContent = h.heard || '';
+  }
+  $('#reply').textContent = h.reply || '';
+  $('#cost').textContent = h.requestCost > 0 ? money(h.requestCost) + ' this request' : '';
+  $('#m-req').textContent = money(h.requestCost || 0);
+  const busy = h.state === 'thinking' || h.state === 'acting' || h.state === 'confirming';
+  $('#stop').classList.toggle('live', busy);
+  const c = $('#confirm');
+  if (h.confirm) { $('#confirm-text').textContent = h.confirm; if (c.hidden) { c.hidden = false; buzz(); } }
+  else c.hidden = true;
+  $('#paused').hidden = h.state !== 'paused';
+  if (first) { S.lastReply = h.reply || ''; return; }
+  if (h.reply && h.reply !== S.lastReply) {
+    S.lastReply = h.reply;
+    if (S.speak && h.reply !== 'Stopped') say(h.reply);
+  } else if (!h.reply) S.lastReply = '';
+}
+
+function renderInfo(i) {
+  S.info = i;
+  $('#m-mac').textContent = i.mac || '–';
+  $('#m-model').textContent = i.modelName || i.model || '–';
+  $('#m-today').textContent = money(i.today || 0);
+  const locked = $('#locked');
+  if (i.locked || i.screensaver) {
+    $('#locked-title').textContent = 'Your Mac is locked';
+    $('#locked-text').textContent = 'Unlock it to continue. Glide never unlocks your Mac or types your password.';
+    locked.hidden = false;
+  } else if (i.asleep) {
+    $('#locked-title').textContent = "Your Mac's display is asleep";
+    $('#locked-text').textContent = 'Wake it (press a key or move the mouse) to see the screen.';
+    locked.hidden = false;
+  } else locked.hidden = true;
+}
+
+function money(v) { return v >= 0.1 ? '$' + v.toFixed(2) : v > 0 ? '$' + v.toFixed(3) : '$0'; }
+function buzz() { if (navigator.vibrate) navigator.vibrate(18); }
+function setHint(t) { $('#mic-hint').textContent = t || 'Hold to talk, or tap to start and tap again to send'; }
+
+// ---------------------------------------------------------------- video
+
+const video = $('#video'), vctx = video.getContext('2d', { alpha: false });
+const ink = $('#ink'), ictx = ink.getContext('2d');
+const viewport = $('#viewport'), stage = $('#stage');
+
+function onFrame(buf) {
+  const dv = new DataView(buf);
+  if (dv.getUint8(0) !== 1) return;
+  const f = { t: dv.getFloat64(1, true), seq: dv.getUint32(9, true), w: dv.getUint16(13, true), h: dv.getUint16(15, true), jpeg: new Blob([new Uint8Array(buf, 17)], { type: 'image/jpeg' }), bytes: buf.byteLength };
+  S.stats.bytes += buf.byteLength;
+  if (S.decoding) { if (S.pendingFrame) ack(S.pendingFrame, true); S.pendingFrame = f; return; }
+  draw(f);
+}
+
+async function draw(f) {
+  S.decoding = true;
+  try {
+    const bmp = await createImageBitmap(f.jpeg);
+    if (video.width !== bmp.width || video.height !== bmp.height || !S.fw) {
+      video.width = ink.width = bmp.width; video.height = ink.height = bmp.height;
+      S.fw = bmp.width; S.fh = bmp.height; layout(); inkDirty = true;
+    }
+    vctx.drawImage(bmp, 0, 0);
+    bmp.close && bmp.close();
+    app.classList.add('has-frame');
+    S.stats.frames++;
+    ack(f, false);
+  } catch (_) { ack(f, true); }
+  S.decoding = false;
+  if (S.pendingFrame) { const p = S.pendingFrame; S.pendingFrame = null; draw(p); }
+}
+
+function ack(f, dropped) {
+  const lat = Date.now() - f.t;     // capture -> on screen (same clock only when testing on the Mac itself)
+  if (!dropped) { S.stats.lat.push(lat); if (S.stats.lat.length > 60) S.stats.lat.shift(); }
+  send({ t: 'ack', seq: f.seq, lat: dropped ? undefined : Math.round(lat) });
+}
+
+// Fit, pinch-zoom, pan, double-tap.
+const Z = { s: 1, x: 0, y: 0 };
+let fit = { s: 1, ox: 0, oy: 0, w: 0, h: 0 };
+
+function layout() {
+  if (!S.fw) return;
+  const r = stage.getBoundingClientRect();
+  const landscape = innerWidth > innerHeight && innerHeight < 600;
+  const top = landscape ? 0 : parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--st')) || 0;
+  const head = landscape ? 0 : top + 46;
+  const availH = r.height - head - (landscape ? 0 : 6);
+  const s = Math.min(r.width / S.fw, availH / S.fh);
+  // Portrait: pin the screen right under the header so a growing sheet never covers it. Landscape: centred.
+  fit = { s, w: S.fw * s, h: S.fh * s, ox: (r.width - S.fw * s) / 2, oy: landscape ? (availH - S.fh * s) / 2 : head + 4 };
+  viewport.style.width = fit.w + 'px';
+  viewport.style.height = fit.h + 'px';
+  clampZ(); applyZ();
+}
+
+function applyZ() { viewport.style.transform = `translate(${fit.ox + Z.x}px, ${fit.oy + Z.y}px) scale(${Z.s})`; }
+function clampZ() {
+  Z.s = Math.min(6, Math.max(1, Z.s));
+  const r = stage.getBoundingClientRect();
+  const w = fit.w * Z.s, h = fit.h * Z.s;
+  const minX = Math.min(0, r.width - w - fit.ox) , maxX = Math.max(0, -fit.ox);
+  const minY = Math.min(0, r.height - h - fit.oy), maxY = Math.max(0, -fit.oy);
+  if (Z.s === 1) { Z.x = 0; Z.y = 0; return; }
+  Z.x = Math.min(maxX, Math.max(minX, Z.x));
+  Z.y = Math.min(maxY, Math.max(minY, Z.y));
+}
+function animateZ(s, x, y) {
+  viewport.style.transition = 'transform .28s cubic-bezier(.2,.8,.2,1)';
+  Z.s = s; Z.x = x; Z.y = y; clampZ(); applyZ();
+  setTimeout(() => { viewport.style.transition = ''; }, 300);
+}
+
+const pts = new Map();
+let gesture = null, lastTap = { t: 0, x: 0, y: 0 }, moved = 0;
+
+stage.addEventListener('pointerdown', (e) => {
+  stage.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  moved = pts.size > 1 ? 99 : 0;
+  startGesture();
+});
+stage.addEventListener('pointermove', (e) => {
+  if (!pts.has(e.pointerId)) return;
+  const p = pts.get(e.pointerId);
+  moved += Math.abs(e.clientX - p.x) + Math.abs(e.clientY - p.y);
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (!gesture) return;
+  const r = stage.getBoundingClientRect();
+  const c = centroid(), d = spread();
+  if (pts.size >= 2 && gesture.d > 0) {
+    const s = Math.min(6, Math.max(1, gesture.s * d / gesture.d));
+    // keep the content under the fingers in place
+    const px = (gesture.c.x - r.left - fit.ox - gesture.x) / gesture.s;
+    const py = (gesture.c.y - r.top - fit.oy - gesture.y) / gesture.s;
+    Z.s = s; Z.x = c.x - r.left - fit.ox - px * s; Z.y = c.y - r.top - fit.oy - py * s;
+  } else if (Z.s > 1) {
+    Z.x = gesture.x + (c.x - gesture.c.x); Z.y = gesture.y + (c.y - gesture.c.y);
+  }
+  clampZ(); applyZ();
+});
+const end = (e) => {
+  if (!pts.has(e.pointerId)) return;
+  pts.delete(e.pointerId);
+  if (pts.size === 0 && moved < 10 && e.type === 'pointerup') {
+    const t = now();
+    if (t - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+      lastTap.t = 0;
+      if (Z.s > 1.05) animateZ(1, 0, 0);
+      else {
+        const r = stage.getBoundingClientRect(), s = 2.5;
+        const px = (e.clientX - r.left - fit.ox) / 1, py = (e.clientY - r.top - fit.oy) / 1;
+        animateZ(s, px - px * s, py - py * s);
+      }
+    } else lastTap = { t, x: e.clientX, y: e.clientY };
+  }
+  startGesture();
+};
+stage.addEventListener('pointerup', end);
+stage.addEventListener('pointercancel', end);
+function centroid() { let x = 0, y = 0; pts.forEach((p) => { x += p.x; y += p.y; }); return { x: x / pts.size, y: y / pts.size }; }
+function spread() { if (pts.size < 2) return 0; const a = [...pts.values()]; return Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y); }
+function startGesture() { gesture = pts.size ? { c: centroid(), d: spread(), s: Z.s, x: Z.x, y: Z.y } : null; }
+addEventListener('resize', () => { layout(); sendView(); });
+addEventListener('orientationchange', () => setTimeout(() => { layout(); sendView(); }, 250));
+
+// ---------------------------------------------------------------- Glide's drawings + cursor halo over the video
+
+let inkDirty = true;
+function renderInk(t) {
+  const halo = S.cur && S.cur.halo;
+  if (!inkDirty && !halo && !renderInk.wasHalo) return;
+  renderInk.wasHalo = halo;
+  inkDirty = false;
+  const W = ink.width, H = ink.height;
+  if (!W) return;
+  ictx.clearRect(0, 0, W, H);
+  const k = W / S.screenW;          // canvas pixels per Mac point
+  for (const d of S.items) drawItem(d, W, H, k);
+  if (halo) {
+    const x = S.cur.x * W, y = S.cur.y * H, pulse = 1 + 0.08 * Math.sin(t / 110);
+    for (const [r, a] of [[26, 0.1], [17, 0.16], [10, 0.22]]) {
+      ictx.fillStyle = `rgba(41,128,255,${a})`;
+      ictx.beginPath(); ictx.arc(x, y, r * k * pulse, 0, 7); ictx.fill();
+    }
+    ictx.strokeStyle = 'rgba(41,128,255,0.8)'; ictx.lineWidth = 2 * k;
+    ictx.beginPath(); ictx.arc(x, y, 13 * k * pulse, 0, 7); ictx.stroke();
+  }
+}
+
+function inkStroke(path, color, lw) {
+  ictx.lineCap = 'round'; ictx.lineJoin = 'round';
+  ictx.shadowColor = hexA(color, 0.45); ictx.shadowBlur = lw * 2;
+  ictx.strokeStyle = 'rgba(255,255,255,0.9)'; ictx.lineWidth = lw + Math.max(2, lw * 0.9); ictx.stroke(path);
+  ictx.shadowBlur = 0;
+  ictx.strokeStyle = color; ictx.lineWidth = lw; ictx.stroke(path);
+}
+
+function drawItem(d, W, H, k) {
+  const P = (p) => [p[0] * W, p[1] * H];
+  const lw = Math.max(2, (d.lw || 4 / S.screenW) * W);
+  const color = d.color || '#2980ff';
+  const p0 = d.pts && d.pts[0] ? P(d.pts[0]) : null;
+  if (!p0) return;
+  const path = new Path2D();
+  switch (d.kind) {
+    case 'arrow': case 'line': {
+      if (d.pts.length < 2) return;
+      const p1 = P(d.pts[1]);
+      path.moveTo(...p0); path.lineTo(...p1);
+      if (d.kind === 'arrow') {
+        const a = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]), L = Math.max(14 * k, lw * 4);
+        path.moveTo(p1[0] - L * Math.cos(a - 0.45), p1[1] - L * Math.sin(a - 0.45)); path.lineTo(...p1);
+        path.lineTo(p1[0] - L * Math.cos(a + 0.45), p1[1] - L * Math.sin(a + 0.45));
+      }
+      inkStroke(path, color, lw); break;
+    }
+    case 'circle': {
+      const rx = d.w > 0 ? d.w * W / 2 : d.r * W, ry = d.h > 0 ? d.h * H / 2 : d.r * W;
+      path.ellipse(p0[0], p0[1], Math.max(4, rx), Math.max(4, ry), -0.04, 0, Math.PI * 2.08);
+      inkStroke(path, color, lw); break;
+    }
+    case 'rect': {
+      roundRect(path, p0[0], p0[1], d.w * W, d.h * H, 6 * k);
+      inkStroke(path, color, lw); break;
+    }
+    case 'highlight': {
+      ictx.fillStyle = hexA(color, 0.32);
+      ictx.fillRect(p0[0], p0[1], d.w * W, d.h * H); break;
+    }
+    case 'freehand': {
+      d.pts.forEach((p, i) => (i ? path.lineTo(...P(p)) : path.moveTo(...P(p))));
+      inkStroke(path, color, lw); break;
+    }
+    case 'text': case 'note': {
+      if (!d.text) return;
+      const fs = Math.max(10, (d.fs || 28 / S.screenW) * W);
+      ictx.font = `${fs}px "${S.font}", "Bradley Hand", "Noteworthy", cursive`;
+      ictx.textBaseline = 'top';
+      if (d.kind === 'text') {
+        const lines = d.text.split('\n');
+        lines.forEach((l, i) => {
+          const y = p0[1] + i * fs * 1.15;
+          ictx.lineJoin = 'round'; ictx.strokeStyle = 'white'; ictx.lineWidth = fs * 0.22; ictx.strokeText(l, p0[0], y);
+          ictx.fillStyle = color; ictx.fillText(l, p0[0], y);
+        });
+      } else {
+        const maxW = Math.max(160, d.w > 0 ? d.w * S.screenW : 360) * k, pad = 18 * k;
+        const lines = wrap(d.text, maxW);
+        const tw = Math.max(...lines.map((l) => ictx.measureText(l).width));
+        const cw = tw + pad * 2, ch = lines.length * fs * 1.2 + pad * 2;
+        ictx.save();
+        ictx.translate(p0[0] + cw / 2, p0[1] + ch / 2); ictx.rotate(-0.012); ictx.translate(-cw / 2, -ch / 2);
+        ictx.shadowColor = 'rgba(0,0,0,0.28)'; ictx.shadowBlur = 14 * k; ictx.shadowOffsetY = 4 * k;
+        const card = new Path2D(); roundRect(card, 0, 0, cw, ch, 6 * k);
+        ictx.fillStyle = 'rgba(255,253,242,0.96)'; ictx.fill(card);
+        ictx.shadowColor = 'transparent';
+        ictx.strokeStyle = hexA(color, 0.7); ictx.lineWidth = 2 * k; ictx.stroke(card);
+        ictx.fillStyle = color;
+        lines.forEach((l, i) => ictx.fillText(l, pad, pad + i * fs * 1.2));
+        ictx.restore();
+      }
+      break;
+    }
+  }
+}
+
+function wrap(text, maxW) {
+  const out = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (const w of para.split(' ')) {
+      const t = line ? line + ' ' + w : w;
+      if (ictx.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t;
+    }
+    out.push(line);
+  }
+  return out;
+}
+function roundRect(p, x, y, w, h, r) { p.moveTo(x + r, y); p.arcTo(x + w, y, x + w, y + h, r); p.arcTo(x + w, y + h, x, y + h, r); p.arcTo(x, y + h, x, y, r); p.arcTo(x, y, x + w, y, r); p.closePath(); }
+function hexA(hex, a) { const v = parseInt((hex || '#2980ff').slice(1), 16); return `rgba(${v >> 16 & 255},${v >> 8 & 255},${v & 255},${a})`; }
+
+// ---------------------------------------------------------------- voice
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const A = { ctx: null, stream: null, node: null, src: null, analyser: null, level: 0, idleTimer: null, sr: null, srBroken: false, srText: '', srFinal: '', liveSent: '', liveAt: 0, maxTimer: null };
+
+async function ensureAudio() {
+  if (!A.ctx) {
+    A.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    await A.ctx.audioWorklet.addModule('audio-worklet.js');
+  }
+  if (A.ctx.state === 'suspended') await A.ctx.resume();
+  if (!A.stream || A.stream.getAudioTracks().every((t) => t.readyState === 'ended')) {
+    A.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    A.src = A.ctx.createMediaStreamSource(A.stream);
+    A.node = new AudioWorkletNode(A.ctx, 'glide-pcm');
+    A.node.port.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) {
+        if (!S.rec && !A.flushing) return;
+        const out = new Uint8Array(e.data.byteLength + 1);
+        out[0] = 2; out.set(new Uint8Array(e.data), 1);
+        if (S.ws && S.ws.readyState === 1) S.ws.send(out.buffer);
+      } else if (e.data && typeof e.data.level === 'number') {
+        A.level = A.level * 0.6 + Math.min(1, e.data.level * 6) * 0.4;
+      }
+    };
+    A.src.connect(A.node);
+  }
+  clearTimeout(A.idleTimer);
+}
+
+function releaseMicSoon() {
+  clearTimeout(A.idleTimer);
+  A.idleTimer = setTimeout(() => {
+    if (S.rec || !A.stream) return;
+    A.stream.getTracks().forEach((t) => t.stop());
+    try { A.src.disconnect(); } catch (_) { /* ignore */ }
+    A.stream = null; A.src = null; A.node = null;
+  }, 30000);
+}
+
+async function startRec() {
+  if (!S.connected) { toast('Not connected to your Mac yet.'); return; }
+  if (S.info.locked || S.info.screensaver) { toast('Your Mac is locked: unlock it to continue.'); return; }
+  primeSpeech();
+  speechSynthesis.cancel();
+  S.rec = true;
+  $('#mic').classList.add('rec');
+  setHint('Listening… tap again to send');
+  try {
+    await ensureAudio();
+  } catch (err) {
+    S.rec = false; $('#mic').classList.remove('rec'); setHint('');
+    if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) $('#mic-denied').hidden = false;
+    else toast("Couldn't start the microphone.");
+    return;
+  }
+  if (!S.rec) return; // released before the mic was ready
+  A.node.port.postMessage('start');
+  send({ t: 'audio_start' });
+  A.srText = ''; A.srFinal = ''; A.liveSent = '';
+  S.localHeard = '';
+  $('#heard').textContent = ''; $('#heard').classList.add('live');
+  startSR();
+  clearTimeout(A.maxTimer);
+  A.maxTimer = setTimeout(() => S.rec && stopRec(true), 55000);
+}
+
+function startSR() {
+  if (!SR || A.srBroken) return;
+  try {
+    const r = new SR();
+    r.continuous = true; r.interimResults = true; r.lang = navigator.language || 'en-US';
+    r.onresult = (e) => {
+      let fin = '', all = '';
+      for (let i = 0; i < e.results.length; i++) {
+        all += e.results[i][0].transcript;
+        if (e.results[i].isFinal) fin += e.results[i][0].transcript;
+      }
+      A.srText = all.trim(); A.srFinal = fin.trim();
+      $('#heard').textContent = A.srText;
+      // Live words so Glide can start before you finish (about one update every 400 ms).
+      const t = now();
+      if (A.srText && A.srText !== A.liveSent && t - A.liveAt > 400) {
+        A.liveSent = A.srText; A.liveAt = t;
+        send({ t: 'live', text: A.srText });
+      }
+    };
+    r.onerror = (e) => { if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(e.error)) A.srBroken = true; };
+    r.onend = () => { if (S.rec && A.sr === r && !A.srBroken) { try { r.start(); } catch (_) { /* ignore */ } } };
+    r.start();
+    A.sr = r;
+  } catch (_) { A.srBroken = true; }
+}
+
+function stopRec(deliver = true) {
+  if (!S.rec) return;
+  S.rec = false;
+  clearTimeout(A.maxTimer);
+  $('#mic').classList.remove('rec');
+  const r = A.sr; A.sr = null;
+  if (r) { try { r.stop(); } catch (_) { /* ignore */ } }
+  if (A.node) { A.flushing = true; A.node.port.postMessage('flush'); }
+  setTimeout(() => {
+    A.flushing = false;
+    if (deliver) {
+      send({ t: 'audio_end', text: A.srText || A.srFinal });
+      $('#mic').classList.add('busy');
+      setHint('Understanding…');
+      setTimeout(() => { $('#mic').classList.remove('busy'); }, 8000);
+    } else {
+      send({ t: 'audio_cancel' });
+      setHint('');
+    }
+    $('#heard').classList.remove('live');
+  }, 80);
+  releaseMicSoon();
+}
+
+const mic = $('#mic');
+mic.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (S.rec) { S.tapStop = true; return; }
+  S.downAt = now();
+  startRec();
+});
+mic.addEventListener('pointerup', () => {
+  if (S.tapStop) { S.tapStop = false; stopRec(true); return; }
+  if (S.rec && now() - S.downAt > 450) stopRec(true);   // held: release sends. A quick tap keeps listening.
+});
+mic.addEventListener('pointercancel', () => { if (S.rec && now() - S.downAt > 450) stopRec(true); });
+mic.addEventListener('contextmenu', (e) => e.preventDefault());
+$('#mic-denied-ok').addEventListener('click', () => { $('#mic-denied').hidden = true; $('#text').focus(); });
+
+// Waveform ring around the mic while listening.
+const ring = $('#ring'), rctx = ring.getContext('2d');
+const ringHist = new Array(64).fill(0);
+let ringOn = 0;
+function renderRing(t) {
+  const target = S.rec ? 1 : 0;
+  ringOn += (target - ringOn) * 0.15;
+  rctx.clearRect(0, 0, 300, 300);
+  if (ringOn < 0.01) return;
+  ringHist.push(S.rec ? A.level : 0); ringHist.shift();
+  const n = 64, cx = 150, cy = 150, r0 = 86;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 - Math.PI / 2 + t / 4000;
+    const lv = ringHist[(i * 7) % n] * 0.6 + A.level * 0.4;
+    const len = (5 + lv * 44 + 3 * Math.sin(t / 300 + i)) * ringOn;
+    rctx.strokeStyle = `rgba(133,204,255,${0.35 + lv * 0.6})`;
+    rctx.lineWidth = 4; rctx.lineCap = 'round';
+    rctx.beginPath();
+    rctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    rctx.lineTo(cx + Math.cos(a) * (r0 + len), cy + Math.sin(a) * (r0 + len));
+    rctx.stroke();
+  }
+}
+
+// Spoken replies.
+let primed = false;
+function primeSpeech() {
+  if (primed || !('speechSynthesis' in window)) return;
+  primed = true;
+  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u);
+}
+function say(text) {
+  if (!('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 1.05; u.lang = 'en-US';
+  speechSynthesis.speak(u);
+}
+
+// ---------------------------------------------------------------- controls
+
+$('#type-row').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const t = $('#text').value.trim();
+  if (!t) return;
+  primeSpeech();
+  if (S.info.locked || S.info.screensaver) { toast('Your Mac is locked: unlock it to continue.'); return; }
+  if (!send({ t: 'text', text: t })) { toast('Not connected to your Mac.'); return; }
+  $('#text').value = ''; $('#send').disabled = true;
+  $('#text').blur();
+  $('#heard').textContent = t;
+});
+$('#text').addEventListener('input', () => { $('#send').disabled = !$('#text').value.trim(); });
+$('#send').disabled = true;
+$('#kbd-btn').addEventListener('click', () => { $('#text').focus(); });
+$('#stop').addEventListener('click', () => {
+  if (S.rec) stopRec(false);
+  speechSynthesis.cancel();
+  send({ t: 'stop' });
+  buzz();
+});
+$('#approve').addEventListener('click', () => { send({ t: 'confirm', ok: true }); $('#confirm').hidden = true; buzz(); });
+$('#decline').addEventListener('click', () => { send({ t: 'confirm', ok: false }); $('#confirm').hidden = true; buzz(); });
+$('#continue').addEventListener('click', () => { send({ t: 'continue' }); $('#paused').hidden = true; });
+
+// Menu
+function toggleMenu(on) { $('#menu').hidden = !on; $('#scrim').hidden = !on; if (on) updateStreamStats(); }
+$('#menu-btn').addEventListener('click', () => toggleMenu($('#menu').hidden));
+$('#mac-btn').addEventListener('click', () => toggleMenu($('#menu').hidden));
+$('#scrim').addEventListener('click', () => toggleMenu(false));
+$('#m-speak').checked = S.speak;
+$('#m-speak').addEventListener('change', (e) => {
+  S.speak = e.target.checked; localStorage.setItem('glide.speak', S.speak ? '1' : '0');
+  if (S.speak) primeSpeech(); else speechSynthesis.cancel();
+});
+$('#m-unpair').addEventListener('click', () => {
+  if (!confirm('Unpair this iPhone? To remove it from your Mac too, use Revoke in Glide ▸ Phone.')) return;
+  toggleMenu(false);
+  forgetToken('Unpaired. Make a new code on your Mac to pair again.');
+});
+$('#use-safari').addEventListener('click', () => { const c = new URLSearchParams(location.search).get('pair'); if (c) pair(c); else showScreen('pair'); });
+
+// ---------------------------------------------------------------- stats + connection quality
+
+function updateStreamStats() {
+  const s = S.stats;
+  const lat = s.lat.length ? Math.round(s.lat.reduce((a, b) => a + b, 0) / s.lat.length) : 0;
+  $('#m-stream').textContent = S.connected ? `${s.fps} fps · ${s.kbps} KB/s · ${Math.round(s.rtt)} ms` : 'Offline';
+  return lat;
+}
+function setDot() {
+  const d = $('#dot');
+  d.className = 'dot';
+  if (!S.connected) return;
+  d.classList.add(S.stats.rtt < 150 ? 'good' : S.stats.rtt < 400 ? 'ok' : 'bad');
+}
+let statsTick = 0;
+setInterval(() => {
+  const s = S.stats, t = now(), dt = (t - s.lastAt) / 1000;
+  s.fps = Math.round(s.frames / dt); s.kbps = Math.round(s.bytes / 1024 / dt);
+  s.frames = 0; s.bytes = 0; s.lastAt = t;
+  const lat = updateStreamStats();
+  if (S.connected) send({ t: 'ping', c: now() });
+  if (++statsTick % 5 === 0 && S.connected) send({ t: 'stats', fps: s.fps, kbps: s.kbps, lat, rtt: Math.round(s.rtt) });
+  window.__glideStats = { fps: s.fps, kbps: s.kbps, lat, rtt: Math.round(s.rtt) };
+}, 2000);
+
+// ---------------------------------------------------------------- the cloud (same 7-lobe blob as the Mac's HUD)
+
+function drawCloud(cv, t, lvl, busy) {
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  g.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 * 0.72;
+  const speed = busy ? 2.2 : 1, depth = 0.03 + lvl * 0.25 + (busy ? 0.06 : 0), wob = 0.006 + lvl * 0.025 + (busy ? 0.008 : 0);
+  const rot = t * (busy ? 0.5 : 0.12);
+  const flower = (scale) => {
+    const p = new Path2D(), n = 160;
+    for (let i = 0; i <= n; i++) {
+      const a = i / n * Math.PI * 2;
+      let lobe = 0;
+      for (let k = 0; k < 7; k++) {
+        const ca = k / 7 * Math.PI * 2 + rot;
+        let dA = a - ca; dA = Math.atan2(Math.sin(dA), Math.cos(dA));
+        const rl = 0.40 + depth * 0.25 * Math.sin(t * 2.3 * speed + k * 1.9), d = 0.62, sd = d * Math.sin(dA);
+        if (Math.abs(sd) <= rl) lobe = Math.max(lobe, d * Math.cos(dA) + Math.sqrt(rl * rl - sd * sd));
+      }
+      const ripple = 1 + wob * (Math.sin(2 * a + t * 1.7 * speed) + 0.7 * Math.sin(5 * a - t * 2.6 * speed) + 0.4 * Math.sin(9 * a + t * 3.9 * speed));
+      const r = R * scale * lobe * ripple;
+      const x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
+      i ? p.lineTo(x, y) : p.moveTo(x, y);
+    }
+    p.closePath();
+    return p;
+  };
+  const body = flower(1);
+  g.save();
+  g.shadowColor = 'rgba(140,217,255,0.7)'; g.shadowBlur = R * 0.35;
+  g.fillStyle = '#edf7ff'; g.fill(body);
+  g.restore();
+  g.save(); g.clip(body);
+  const grad = g.createRadialGradient(cx, cy + R * 0.12, 0, cx, cy, R * 1.05);
+  grad.addColorStop(0, '#2e8cf7'); grad.addColorStop(0.3, '#40b3fa'); grad.addColorStop(0.6, '#5cd9fa');
+  grad.addColorStop(0.82, 'rgba(158,235,255,0.8)'); grad.addColorStop(1, 'rgba(237,247,255,0)');
+  g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  g.restore();
+  g.strokeStyle = 'rgba(120,150,200,0.55)'; g.lineWidth = Math.max(1, W / 220); g.stroke(body);
+}
+
+// ---------------------------------------------------------------- one animation loop
+
+function frame(t) {
+  const secs = t / 1000;
+  document.querySelectorAll('canvas.cloud').forEach((cv) => {
+    if (cv.offsetParent === null) return;
+    const busy = S.screen === 'connecting';
+    drawCloud(cv, secs, cv.classList.contains('sleepy') ? 0 : 0.05 + 0.05 * Math.sin(secs * 2), busy);
+  });
+  renderInk(t);
+  renderRing(t);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------------------------------------------------------------- boot
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+(function boot() {
+  const code = new URLSearchParams(location.search).get('pair');
+  if (S.token) {
+    if (code) history.replaceState(null, '', '/');
+    connect();
+  } else if (code) {
+    $('#pair-code').value = code.length > 4 ? code.slice(0, 4) + '-' + code.slice(4) : code;
+    if (isIOS && !standalone) showScreen('install');   // add to Home Screen first; the icon opens with the code
+    else pair(code);
+  } else {
+    showScreen('pair');
+  }
+})();
+
+window.__glide = { S, showScreen, toast, renderHUD, renderInfo, layout };

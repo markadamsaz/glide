@@ -120,6 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Settings.shared.apiKey.isEmpty { openWindow(tab: .settings) } else { agent.startSession() }
         if !CommandLine.arguments.contains("--dev-inbox") && !Settings.shared.apiKey.isEmpty { openSettings() }
         if CommandLine.arguments.contains("--dev-inbox") { startDevInbox() }
+        RemoteServer.shared.agent = agent
+        if Settings.shared.remoteEnabled { RemoteServer.shared.apply(enabled: true) }
+        else { Tailscale.shared.refresh() }
     }
 
     /// Testing aid, only when launched with --dev-inbox: text written to

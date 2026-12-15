@@ -1,0 +1,98 @@
+import Foundation
+
+/// Reads Tailscale's state through its CLI and publishes Glide's page on the tailnet with `tailscale serve`.
+/// Glide never installs Tailscale, never logs in, and never uses `funnel` (that would make the page public).
+final class Tailscale: ObservableObject {
+    static let shared = Tailscale()
+    enum State: Equatable { case unknown, notInstalled, stopped, loggedOut, connected }
+
+    @Published private(set) var state: State = .unknown
+    @Published private(set) var dnsName = ""        // e.g. marks-mac.tail1234.ts.net
+    @Published private(set) var login = ""          // the Mac's own Tailscale user (e.g. mark@icloud.com)
+    @Published private(set) var serving = false     // our `tailscale serve` rule is in place
+    @Published private(set) var serveError: String?
+    private let q = DispatchQueue(label: "glide.tailscale")
+
+    var url: String? { dnsName.isEmpty ? nil : "https://\(dnsName)" }
+    var serveCommand: String { "\(cli ?? "tailscale") serve --bg --https=443 http://127.0.0.1:\(RemoteServer.port)" }
+
+    var cli: String? {
+        let paths = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale",
+                     "/usr/local/bin/tailscale", "/usr/bin/tailscale"]
+        return paths.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    @discardableResult
+    private func run(_ args: [String], timeout: Double = 8) -> (code: Int32, out: String, err: String)? {
+        guard let cli else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: cli)
+        p.arguments = args
+        let o = Pipe(), e = Pipe()
+        p.standardOutput = o; p.standardError = e
+        do { try p.run() } catch { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        while p.isRunning && Date() < deadline { usleep(20_000) }
+        if p.isRunning { p.terminate(); return (-1, "", "timed out") }
+        let out = String(data: o.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let err = String(data: e.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return (p.terminationStatus, out, err)
+    }
+
+    /// Re-reads `tailscale status --json`. Calls back on the main thread.
+    func refresh(_ done: (() -> Void)? = nil) {
+        q.async {
+            var st: State = .notInstalled, dns = "", who = "", serving = false
+            if self.cli != nil {
+                st = .stopped
+                if let r = self.run(["status", "--json"]), let d = r.out.data(using: .utf8),
+                   let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
+                    let backend = j["BackendState"] as? String ?? ""
+                    switch backend {
+                    case "Running": st = .connected
+                    case "NeedsLogin", "NeedsMachineAuth": st = .loggedOut
+                    default: st = .stopped
+                    }
+                    if let me = j["Self"] as? [String: Any] {
+                        dns = (me["DNSName"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                        if let uid = me["UserID"] as? NSNumber, let users = j["User"] as? [String: Any],
+                           let u = users[uid.stringValue] as? [String: Any] {
+                            who = u["LoginName"] as? String ?? ""
+                        }
+                    }
+                }
+                if st == .connected, let r = self.run(["serve", "status", "--json"]) {
+                    serving = r.out.contains("127.0.0.1:\(RemoteServer.port)")
+                }
+            }
+            DispatchQueue.main.async {
+                self.state = st; self.dnsName = dns; self.login = who; self.serving = serving
+                done?()
+            }
+        }
+    }
+
+    /// Points https://<this-mac>.<tailnet>.ts.net at Glide's localhost server (tailnet only).
+    func startServe() {
+        q.async {
+            guard self.cli != nil else { return }
+            let r = self.run(["serve", "--bg", "--https=443", "http://127.0.0.1:\(RemoteServer.port)"], timeout: 15)
+            let ok = r?.code == 0
+            let msg = ok ? nil : ((r?.err.isEmpty == false ? r?.err : r?.out) ?? "couldn't run tailscale")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            Log.write("remote: tailscale serve \(ok ? "on" : "failed: \(msg ?? "")")")
+            DispatchQueue.main.async { self.serveError = msg; self.refresh() }
+        }
+    }
+
+    /// Removes our serve rule (only if it is ours).
+    func stopServe() {
+        q.async {
+            guard self.cli != nil, let s = self.run(["serve", "status", "--json"]),
+                  s.out.contains("127.0.0.1:\(RemoteServer.port)") else { return }
+            self.run(["serve", "--https=443", "off"])
+            Log.write("remote: tailscale serve off")
+            DispatchQueue.main.async { self.refresh() }
+        }
+    }
+}

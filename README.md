@@ -136,3 +136,61 @@ After opening, Glide waits for the new window's controls to finish loading befor
 - Typical tasks: 2–3 s. Short text is typed key by key (Calculator only reads one character per key event).
 - A loop breaker stops the model repeating the same action three times.
 
+
+## Glide Remote (iPhone)
+
+Watch your Mac's screen live, talk or type to Glide, approve or decline its questions, and stop it, from an app on
+your iPhone's Home Screen. It works anywhere through **Tailscale** and is never exposed to the public internet or your LAN.
+
+### Setup (once)
+1. **Tailscale on both devices.** Install Tailscale on the Mac (tailscale.com/download or the Mac App Store) and on
+   the iPhone (App Store). Sign in to the **same account** on both.
+2. **Turn on HTTPS for your tailnet.** In the Tailscale admin console ▸ **DNS**, enable **MagicDNS** and
+   **HTTPS Certificates** (needed for the phone's microphone).
+3. **On the Mac:** open Glide ▸ **Phone** and turn on **Allow phone control**. Glide runs
+   `tailscale serve --bg --https=443 http://127.0.0.1:8765` for you (the exact command is shown if it can't), which
+   gives a tailnet-only address like `https://your-mac.your-tailnet.ts.net`.
+4. **Pair:** click **Pair a phone**. Point the iPhone's Camera at the QR code and open the link in Safari.
+5. In Safari tap **Share ▸ Add to Home Screen ▸ Add**, then open **Glide** from the Home Screen within 5 minutes:
+   it pairs by itself. (Or tap **Use it in Safari instead**, or type the 8-character code shown under the QR code.)
+
+### Using it
+- The top ~70% is your Mac's screen: pinch to zoom, drag to pan, double-tap to fit. Turn the phone sideways for full screen.
+- **Mic:** hold to talk and let go to send, or tap once to start and tap again to send. Your words show faintly as you
+  speak (Safari's live recognizer also feeds Glide's act-while-talking); the recording then goes through the same
+  Whisper path as the Mac mic.
+- **Type** in the text box instead. **Stop** halts the current task. **Approve / Decline** appear when Glide asks.
+- If you move the Mac's real mouse, Glide pauses; the phone shows **Continue**.
+- Glide's drawings, the blue cursor halo and its status appear over the video. The ••• menu shows the Mac, the
+  model, today's spend, stream stats, and the "Speak Glide's replies" switch.
+
+### Security model
+- The server listens on **127.0.0.1:8765 only**. Nothing on your LAN or the internet can reach it; Tailscale's
+  `serve` proxies it to your tailnet over HTTPS. Glide never uses `tailscale funnel`.
+- Every request must arrive through `tailscale serve` with a `Tailscale-User-Login` that matches the Mac's own
+  Tailscale user; anything else gets a bare 401. The app shell (HTML/CSS/JS, no data) loads after that check;
+  everything live (`/api/*` and the WebSocket) also needs a paired device token.
+- Pairing codes are 8 characters, single use, expire after 5 minutes, and 5 wrong guesses burn the code and lock
+  pairing for a minute. A paired phone holds a 256-bit random token; the Mac stores only its SHA-256 in
+  `~/Library/Application Support/Glide/remote-devices.json` (0600).
+- **Allow phone control** is off by default (the server doesn't run). **Revoke** closes that phone's socket at once.
+- The phone can only send words, Stop, Approve/Decline and Continue. They go through the same `Agent` entry points
+  as local input, so Guardrails and the confirm flow apply unchanged. There are no click/key/mouse endpoints.
+- While a phone is connected Glide holds a "prevent idle sleep" assertion (the display may still sleep).
+  A locked screen or screen saver is shown on the phone and requests are refused until you unlock; Glide never
+  unlocks the Mac or types a password.
+- The log records connects, disconnects and pairing results, never tokens, audio or screenshots.
+
+### Troubleshooting
+| Phone shows | Fix |
+|---|---|
+| Can't reach your Mac | Tailscale on the iPhone is off or on another account, or the Mac is asleep/offline. |
+| Glide isn't answering | Glide isn't running, or Allow phone control is off (Tailscale answers but Glide doesn't). |
+| Pair screen after it worked | The phone was revoked on the Mac; make a new code and pair again. |
+| Microphone is off | Settings ▸ Apps ▸ Safari ▸ Microphone ▸ Ask/Allow, then reopen Glide. Typing still works. |
+| Your Mac is locked | Unlock the Mac in person. |
+| "Not shared yet" in Glide ▸ Phone | Run the `tailscale serve` command it shows, and make sure HTTPS Certificates are on. |
+
+Developer testing: `open -a ~/Applications/Glide.app --args --dev-inbox --remote-dev` lets `http://127.0.0.1:8765`
+work in a desktop browser without Tailscale headers (direct localhost requests only; proxied requests are always
+checked). `Glide --parse-test` covers tokens, code expiry, the auth gate, HTTP/WebSocket parsing and WAV assembly.

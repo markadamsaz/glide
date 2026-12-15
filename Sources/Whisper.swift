@@ -204,7 +204,7 @@ final class WhisperListener {
     }
 
     /// Whisper's well-known guesses on breath, clicks and room noise.
-    private static func isNoise(_ text: String, spoken: Double) -> Bool {
+    static func isNoise(_ text: String, spoken: Double) -> Bool {
         let t = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
         if t.isEmpty { return true }
         let junk: Set<String> = ["you", "thank you", "thanks", "thank you very much", "thanks for watching",

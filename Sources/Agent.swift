@@ -305,6 +305,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
         saidSinceUser = []; repeatSigs = []
+        m.requestStartCost = m.cost
         Spending.shared.countRequest()
         let sawLive = liveDelivered
         livePending = nil
@@ -350,6 +351,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             s.lowercased().split(whereSeparator: { $0.isWhitespace }).map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }
         }
         return n(a) == n(b)
+    }
+
+    /// Approve / Decline from a paired phone (Glide Remote): the same resolver as the pill's buttons.
+    func remoteConfirm(_ ok: Bool, device: String) {
+        guard confirmResolver != nil else { return }
+        Log.write("confirm \(ok ? "approved" : "declined") from phone (\(device))")
+        resolveConfirm(ok)
     }
 
     private func resolveConfirm(_ ok: Bool) {

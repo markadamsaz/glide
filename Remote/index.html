@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Glide">
+<meta name="theme-color" content="#060d24">
+<meta name="color-scheme" content="dark">
+<meta name="format-detection" content="telephone=no">
+<title>Glide</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-startup-image" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)" href="icons/splash-1290x2796.png">
+<link rel="apple-touch-startup-image" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)" href="icons/splash-1179x2556.png">
+<link rel="apple-touch-startup-image" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)" href="icons/splash-1170x2532.png">
+<link rel="apple-touch-startup-image" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3)" href="icons/splash-1206x2622.png">
+<link rel="apple-touch-startup-image" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3)" href="icons/splash-1320x2868.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app" class="booting">
+
+  <!-- Live screen -->
+  <section id="stage" aria-label="Your Mac's screen">
+    <div id="viewport">
+      <canvas id="video"></canvas>
+      <canvas id="ink"></canvas>
+    </div>
+    <div id="stage-empty"><canvas class="cloud" width="160" height="160"></canvas><p>Waiting for your screen…</p></div>
+    <div id="banner" class="banner" hidden></div>
+    <div id="locked" class="stage-card" hidden>
+      <div class="glyph lock" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.6"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none"/></svg>
+      </div>
+      <h2 id="locked-title">Your Mac is locked</h2>
+      <p id="locked-text">Unlock it to continue. Glide never unlocks your Mac or types your password.</p>
+    </div>
+  </section>
+
+  <!-- Header (floats over the screen) -->
+  <header id="top">
+    <button id="mac-btn" class="glass chip" aria-label="Connection details">
+      <span id="dot" class="dot"></span><span id="mac-name">Glide</span>
+    </button>
+    <button id="menu-btn" class="glass chip round" aria-label="Menu">
+      <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
+  </header>
+
+  <!-- Bottom sheet -->
+  <section id="sheet" class="glass">
+    <div class="grabber"></div>
+    <div class="status-row">
+      <div id="pill" class="pill" data-state="idle"><span class="pill-dot"></span><span id="pill-label">Ready</span></div>
+      <div id="cost" class="cost"></div>
+    </div>
+    <div id="activity" class="activity"></div>
+    <div id="talk" class="talk">
+      <p id="heard" class="heard"></p>
+      <p id="reply" class="reply"></p>
+    </div>
+
+    <div id="confirm" class="card confirm" hidden>
+      <div class="card-head"><span class="badge">Needs your OK</span></div>
+      <p id="confirm-text"></p>
+      <div class="card-actions">
+        <button id="decline" class="btn ghost">Decline</button>
+        <button id="approve" class="btn primary">Approve</button>
+      </div>
+    </div>
+
+    <div id="paused" class="card paused" hidden>
+      <p><strong>You took over on your Mac.</strong><br>Glide paused so it won't fight your mouse.</p>
+      <div class="card-actions"><button id="continue" class="btn primary">Continue</button></div>
+    </div>
+
+    <div class="controls">
+      <button id="kbd-btn" class="ctl" aria-label="Type instead">
+        <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5" fill="none"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10" fill="none"/></svg>
+      </button>
+      <div class="mic-wrap">
+        <canvas id="ring" width="300" height="300"></canvas>
+        <button id="mic" class="mic" aria-label="Hold or tap to talk">
+          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none"/></svg>
+        </button>
+      </div>
+      <button id="stop" class="ctl stop" aria-label="Stop Glide">
+        <svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2.2"/></svg>
+      </button>
+    </div>
+    <div id="mic-hint" class="hint">Hold to talk, or tap to start and tap again to send</div>
+
+    <form id="type-row" class="type-row" autocomplete="off">
+      <input id="text" type="text" enterkeyhint="send" placeholder="Ask Glide to do something…" autocapitalize="sentences">
+      <button id="send" class="send" aria-label="Send">
+        <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6" fill="none"/></svg>
+      </button>
+    </form>
+  </section>
+
+  <!-- Menu -->
+  <div id="menu" class="menu glass" hidden>
+    <div class="menu-row"><span>Mac</span><b id="m-mac">–</b></div>
+    <div class="menu-row"><span>Model</span><b id="m-model">–</b></div>
+    <div class="menu-row"><span>Today's spend</span><b id="m-today">–</b></div>
+    <div class="menu-row"><span>This request</span><b id="m-req">–</b></div>
+    <div class="menu-row"><span>Stream</span><b id="m-stream">–</b></div>
+    <label class="menu-row switch-row"><span>Speak Glide's replies</span><input id="m-speak" type="checkbox"><i class="switch"></i></label>
+    <button id="m-unpair" class="menu-danger">Unpair this iPhone</button>
+  </div>
+  <div id="scrim" class="scrim" hidden></div>
+
+  <!-- Full-screen states -->
+  <div id="screens">
+    <section class="screen" data-screen="connecting">
+      <canvas class="cloud big" width="320" height="320"></canvas>
+      <h1>Connecting</h1>
+      <p class="sub" id="connecting-text">Finding your Mac…</p>
+    </section>
+
+    <section class="screen" data-screen="pair">
+      <canvas class="cloud big" width="320" height="320"></canvas>
+      <h1>Pair with your Mac</h1>
+      <p class="sub" id="pair-sub">On your Mac, open <b>Glide ▸ Phone</b> and choose <b>Pair a phone</b>. Scan the QR code, or type the code here.</p>
+      <form id="pair-form" class="pair-form" autocomplete="off">
+        <input id="pair-code" inputmode="text" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="XXXX-XXXX" aria-label="Pairing code">
+        <button class="btn primary wide" id="pair-btn">Pair</button>
+      </form>
+      <p class="error" id="pair-error"></p>
+    </section>
+
+    <section class="screen" data-screen="install">
+      <canvas class="cloud big" width="320" height="320"></canvas>
+      <h1>Add Glide to your Home Screen</h1>
+      <ol class="steps">
+        <li><span class="n">1</span><span>Tap <span class="inline-icon"><svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1" fill="none"/></svg></span> <b>Share</b> in Safari's toolbar</span></li>
+        <li><span class="n">2</span><span>Choose <b>Add to Home Screen</b>, then <b>Add</b></span></li>
+        <li><span class="n">3</span><span>Open <b>Glide</b> from your Home Screen within 5 minutes. It pairs by itself.</span></li>
+      </ol>
+      <button class="btn ghost wide" id="use-safari">Use it in Safari instead</button>
+    </section>
+
+    <section class="screen" data-screen="unreachable">
+      <div class="glyph warn" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0" fill="none"/><circle cx="12" cy="19.3" r="1.3"/></svg></div>
+      <h1>Can't reach your Mac</h1>
+      <ul class="checks">
+        <li><b>Tailscale</b> is on and connected on this iPhone</li>
+        <li>Your Mac is awake, online and signed in to <b>Tailscale</b></li>
+        <li>Both are on the same tailnet (same Tailscale account)</li>
+      </ul>
+      <p class="sub small" id="retry-text">Trying again…</p>
+      <button class="btn primary wide retry">Try now</button>
+    </section>
+
+    <section class="screen" data-screen="offline">
+      <div class="glyph warn" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 3l18 18M2.5 9a14 14 0 0 1 6-3.3M21.5 9a14 14 0 0 0-8.3-3.9M5.5 12.5a9.5 9.5 0 0 1 3.3-2M18.5 12.5a9.5 9.5 0 0 0-2.3-1.6M8.6 16a5 5 0 0 1 4.3-1.2" fill="none"/></svg></div>
+      <h1>You're offline</h1>
+      <p class="sub">Connect this iPhone to Wi‑Fi or cellular. Glide will reconnect by itself.</p>
+    </section>
+
+    <section class="screen" data-screen="glideoff">
+      <canvas class="cloud big sleepy" width="320" height="320"></canvas>
+      <h1>Glide isn't answering</h1>
+      <p class="sub">Your Mac is reachable, but Glide isn't running or <b>Allow phone control</b> is off.</p>
+      <ul class="checks">
+        <li>Open <b>Glide</b> on your Mac</li>
+        <li>In <b>Glide ▸ Phone</b>, turn on <b>Allow phone control</b></li>
+      </ul>
+      <p class="sub small" id="glideoff-retry">Trying again…</p>
+      <button class="btn primary wide retry">Try now</button>
+    </section>
+  </div>
+
+  <!-- Sheets -->
+  <div id="mic-denied" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="glyph warn" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M3 3l18 18" fill="none"/></svg></div>
+      <h2>Microphone is off for Glide</h2>
+      <ol class="steps small">
+        <li><span class="n">1</span><span>Open <b>Settings ▸ Apps ▸ Safari</b></span></li>
+        <li><span class="n">2</span><span>Tap <b>Microphone</b> and choose <b>Ask</b> or <b>Allow</b></span></li>
+        <li><span class="n">3</span><span>Close Glide from the app switcher and open it again</span></li>
+      </ol>
+      <p class="sub small">You can still type requests below.</p>
+      <button class="btn primary wide" id="mic-denied-ok">OK</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast glass" hidden></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

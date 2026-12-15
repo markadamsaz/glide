@@ -44,6 +44,8 @@ final class OverlayController {
     func hide() { window.orderOut(nil); clear(nil) }
 
     var drawings: [Drawing] { view.drawings }
+    /// True while the blue halo follows the cursor (Glide is driving). Main thread.
+    var haloOn: Bool { view.haloActive }
 
     func add(_ d: Drawing) {
         DispatchQueue.main.async {
@@ -78,6 +80,7 @@ final class OverlayView: NSView {
     private var ripples: [(p: CGPoint, t0: CFAbsoluteTime)] = []
     private var timer: Timer?
     private var haloUntil: CFAbsoluteTime = 0
+    var haloActive: Bool { CFAbsoluteTimeGetCurrent() < haloUntil + 0.15 }
     private var popTimer: Timer?
 
     /// Redraw at 60 fps for a moment so new drawings can grow in.

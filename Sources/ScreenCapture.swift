@@ -69,6 +69,25 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.stream = nil
     }
 
+    /// When the newest frame arrived (changes only when the screen does). For Glide Remote.
+    var frameTime: CFAbsoluteTime { lock.lock(); defer { lock.unlock() }; return latestAt }
+
+    /// The newest frame scaled down to at most `maxWidth` pixels, as JPEG (for Glide Remote).
+    func scaledJPEG(maxWidth: Int, quality: Double, context: CIContext) -> (data: Data, w: Int, h: Int)? {
+        lock.lock(); let pb = latest; lock.unlock()
+        guard let pb else { return nil }
+        var img = CIImage(cvPixelBuffer: pb)
+        let w = img.extent.width
+        if CGFloat(maxWidth) < w {
+            let s = CGFloat(maxWidth) / w
+            img = img.transformed(by: CGAffineTransform(scaleX: s, y: s))
+        }
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let d = context.jpegRepresentation(of: img, colorSpace: cs,
+                options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality]) else { return nil }
+        return (d, Int(img.extent.width.rounded()), Int(img.extent.height.rounded()))
+    }
+
     /// Seconds since the screen last changed.
     var quietFor: Double {
         lock.lock(); defer { lock.unlock() }

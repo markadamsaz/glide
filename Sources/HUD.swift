@@ -35,6 +35,7 @@ final class HUDModel: ObservableObject {
     @Published var input = ""
     @Published var confirmText: String?
     @Published var cost: Double = 0
+    var requestStartCost: Double = 0   // session cost when the current request began (Glide Remote shows the difference)
     @Published var micOn = true
     @Published var lastStepMs: Int = 0
     @Published var typing = false

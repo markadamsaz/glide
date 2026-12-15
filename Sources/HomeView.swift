@@ -4,10 +4,10 @@ import SwiftUI
 /// The window you get when you click the Glide app: pick the model, teach Glide things, browse its memory.
 struct HomeView: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case model = "Model", memory = "Memory", usage = "Usage", settings = "Settings"
+        case model = "Model", memory = "Memory", usage = "Usage", phone = "Phone", settings = "Settings"
         var id: String { rawValue }
         var icon: String {
-            switch self { case .model: "cpu"; case .memory: "brain.head.profile"; case .usage: "dollarsign.circle"; case .settings: "gearshape" }
+            switch self { case .model: "cpu"; case .memory: "brain.head.profile"; case .usage: "dollarsign.circle"; case .phone: "iphone"; case .settings: "gearshape" }
         }
     }
     @State var tab: Tab = .model
@@ -46,6 +46,7 @@ struct HomeView: View {
                 case .model: ModelPane()
                 case .memory: MemoryPane()
                 case .usage: UsagePane()
+                case .phone: PhonePane()
                 case .settings: SettingsView(client: client)
                 }
             }

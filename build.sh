@@ -45,9 +45,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 \
   -framework AppKit -framework SwiftUI -framework ScreenCaptureKit -framework Speech \
   -framework AVFoundation -framework Contacts -framework Carbon -framework ApplicationServices \
+  -framework IOKit -framework SystemConfiguration -framework CryptoKit \
   Sources/*.swift -o "$APP/Contents/MacOS/Glide" 2> >(grep -E "error" >&2 || true)
 cp Info.plist "$APP/Contents/Info.plist"
 cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp -R Remote "$APP/Contents/Resources/Remote"   # Glide Remote web app (served on 127.0.0.1 only)
 
 [[ -f "$KC" ]] || make_identity
 security unlock-keychain -p "$(cat "$SIGN_DIR/keychain.pw")" "$KC"

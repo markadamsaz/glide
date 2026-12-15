@@ -53,6 +53,8 @@ final class Settings: ObservableObject {
     @Published var actWhileTalking: Bool { didSet { d.set(actWhileTalking, forKey: "actWhileTalking") } }
     /// The handwriting Glide uses when it writes on your screen.
     @Published var drawFont: String { didSet { d.set(drawFont, forKey: "drawFont") } }
+    /// Glide Remote: let paired phones watch and control Glide over Tailscale. Off until you turn it on.
+    @Published var remoteEnabled: Bool { didSet { d.set(remoteEnabled, forKey: "remoteEnabled"); RemoteServer.shared.apply(enabled: remoteEnabled) } }
 
     private init() {
         model = d.string(forKey: "model") ?? "google/gemini-3-flash-preview"
@@ -65,6 +67,7 @@ final class Settings: ObservableObject {
         whisperModel = d.string(forKey: "whisperModel") ?? WhisperListener.defaultModel
         actWhileTalking = d.object(forKey: "actWhileTalking") as? Bool ?? true
         drawFont = d.string(forKey: "drawFont") ?? "Bradley Hand"
+        remoteEnabled = d.object(forKey: "remoteEnabled") as? Bool ?? false
     }
 
     static var supportDir: URL {

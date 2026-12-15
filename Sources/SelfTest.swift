@@ -84,6 +84,7 @@ enum SelfTest {
             let got = WhisperListener.clean(raw)
             check(got == want, "whisper clean \"\(raw)\" -> \"\(got)\"")
         }
+        remote(check)
         return ok
     }
 
@@ -123,5 +124,106 @@ enum SelfTest {
         }
         await cap.stop()
         print("Self-test finished")
+    }
+}
+
+extension SelfTest {
+    /// Glide Remote: tokens, pairing codes, auth gate, HTTP + WebSocket parsing, WAV assembly. No network.
+    static func remote(_ check: (Bool, String) -> Void) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("glide-remote-test-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("devices.json")
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        let a = RemoteAuth(file: file)
+        a.now = { clock }
+
+        // Pairing code: one-time, expires after 5 minutes.
+        let code = a.newPairingCode()
+        check(code.code.count == 8 && code.code.allSatisfy { RemoteAuth.alphabet.contains($0) }, "pair code format \(code.code.count) chars")
+        guard case .ok(let token, let dev) = a.pair(code: code.code.lowercased(), name: "Test iPhone") else { check(false, "pair with valid code"); return }
+        check(token.count == 64 && token.allSatisfy(\.isHexDigit), "device token is 256-bit hex")
+        check(a.pair(code: code.code, name: "x") == .badCode, "pair code is single use")
+        let stored = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        check(!stored.contains(token) && stored.contains(RemoteAuth.hash(token)), "only the token's hash is stored")
+        let perms = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.posixPermissions] as? Int
+        check(perms == 0o600, "devices file is 0600 (\(String(perms ?? 0, radix: 8)))")
+        check(a.device(forToken: token)?.id == dev.id, "token verifies")
+        check(a.device(forToken: String(repeating: "a", count: 64)) == nil, "wrong token rejected")
+        check(a.device(forToken: nil) == nil && a.device(forToken: "short") == nil, "missing/garbled token rejected")
+        check(RemoteAuth(file: file).device(forToken: token)?.id == dev.id, "token survives a restart")
+        a.revoke(dev.id)
+        check(a.device(forToken: token) == nil && RemoteAuth(file: file).devices.isEmpty, "revoked token rejected")
+
+        let c2 = a.newPairingCode()
+        clock = clock.addingTimeInterval(RemoteAuth.codeLifetime + 1)
+        check(a.pair(code: c2.code, name: "x") == .expired, "pair code expires after 5 min")
+        check(a.activeCode == nil, "expired code not shown")
+
+        // Rate limit: 5 wrong guesses burn the code and lock pairing for a minute.
+        let c3 = a.newPairingCode()
+        for _ in 0..<RemoteAuth.maxFailures { _ = a.pair(code: "WRONGWRG", name: "x") }
+        check(a.pair(code: c3.code, name: "x") == .rateLimited, "pairing rate-limited after 5 wrong codes")
+        clock = clock.addingTimeInterval(61)
+        check(a.pair(code: c3.code, name: "x") == .badCode, "code burned after too many guesses")
+
+        // Identity gate: must come through tailscale serve as the Mac's own user.
+        let owner = "mark@example.com"
+        let viaTS = ["host": "mac.tail.ts.net", "tailscale-user-login": owner, "x-forwarded-for": "100.64.0.2"]
+        check(RemoteGate.identity(headers: viaTS, ownerLogin: owner, devLocal: false) == .allow, "gate: owner via tailscale allowed")
+        check(RemoteGate.identity(headers: viaTS.merging(["tailscale-user-login": "eve@example.com"]) { $1 }, ownerLogin: owner, devLocal: false) != .allow,
+              "gate: other tailscale user rejected")
+        check(RemoteGate.identity(headers: ["host": "127.0.0.1:8765"], ownerLogin: owner, devLocal: false) != .allow, "gate: missing tailscale header rejected")
+        check(RemoteGate.identity(headers: viaTS, ownerLogin: nil, devLocal: false) != .allow, "gate: unknown owner rejected")
+        check(RemoteGate.identity(headers: ["host": "127.0.0.1:8765"], ownerLogin: nil, devLocal: true) == .allow, "gate: dev flag allows direct localhost")
+        check(RemoteGate.identity(headers: ["host": "evil.example:8765"], ownerLogin: nil, devLocal: true) != .allow, "gate: dev flag needs localhost host")
+        check(RemoteGate.identity(headers: viaTS.merging(["tailscale-user-login": "eve@example.com"]) { $1 }, ownerLogin: owner, devLocal: true) != .allow,
+              "gate: dev flag never covers proxied requests")
+        check(RemoteGate.token(headers: ["authorization": "Bearer abc"]) == "abc", "token from Authorization")
+        check(RemoteGate.token(headers: ["sec-websocket-protocol": "glide.v1, tok.abc"]) == "abc", "token from websocket protocol")
+        check(RemoteGate.token(headers: [:]) == nil, "no token")
+
+        // HTTP parsing.
+        let raw = Data("POST /api/pair?x=1 HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nX-A: 1\r\n\r\nhello".utf8)
+        if let (r, used) = try? HTTPRequest.parse(raw) {
+            check(r.method == "POST" && r.path == "/api/pair" && r.query["x"] == "1" && r.headers["x-a"] == "1" && r.body == Data("hello".utf8) && used == raw.count,
+                  "http request parsed")
+        } else { check(false, "http request parsed") }
+        check((try? HTTPRequest.parse(raw.prefix(raw.count - 2))) as? (HTTPRequest, Int) == nil, "http waits for full body")
+
+        // WebSocket frames: masked text, a 70 KB binary (64-bit length), fragmentation, ping, close.
+        func masked(_ op: UInt8, _ p: Data, fin: Bool = true) -> Data {
+            let mask: [UInt8] = [1, 2, 3, 4]
+            var d = Data([(fin ? 0x80 : 0) | op])
+            let n = p.count
+            if n < 126 { d.append(0x80 | UInt8(n)) } else if n < 65536 { d.append(0x80 | 126); d.append(UInt8(n >> 8)); d.append(UInt8(n & 255)) }
+            else { d.append(0x80 | 127); for i in (0..<8).reversed() { d.append(UInt8((n >> (i * 8)) & 255)) } }
+            d.append(contentsOf: mask)
+            d.append(contentsOf: p.enumerated().map { $0.element ^ mask[$0.offset & 3] })
+            return d
+        }
+        var wp = WSFrameParser()
+        let big = Data((0..<70_000).map { UInt8($0 & 255) })
+        let stream = masked(1, Data("{\"t\":\"stop\"}".utf8)) + masked(2, big) + masked(1, Data("ab".utf8), fin: false) + masked(0, Data("cd".utf8))
+            + masked(9, Data("p".utf8)) + masked(8, Data())
+        var events: [WSFrameParser.Event] = []
+        for i in stride(from: 0, to: stream.count, by: 1000) { events += (try? wp.feed(stream[i..<min(stream.count, i + 1000)])) ?? [] } // arrives in pieces
+        check(events == [.message(.text("{\"t\":\"stop\"}")), .message(.binary(big)), .message(.text("abcd")), .ping(Data("p".utf8)), .close],
+              "websocket frames parsed (\(events.count) events)")
+        var bad = WSFrameParser()
+        check((try? bad.feed(Data([0x81, 0x02, 0x61, 0x62]))) == nil, "unmasked client frame rejected")
+        check(RemoteServer.acceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "websocket accept key (RFC 6455 example)")
+        check(WSFrameParser.frame(1, Data("hi".utf8)) == Data([0x81, 2, 0x68, 0x69]), "server frame encoded")
+        check(WSFrameParser.frame(2, Data(count: 300)).prefix(4) == Data([0x82, 126, 1, 44]), "server frame 16-bit length")
+
+        // WAV assembly from phone PCM.
+        let samples: [Int16] = (0..<1600).map { Int16(sin(Double($0) / 10) * 8000) }
+        let wav = RemoteAudio.wav(samples)
+        let b = [UInt8](wav)
+        func u32(_ o: Int) -> UInt32 { UInt32(b[o]) | UInt32(b[o + 1]) << 8 | UInt32(b[o + 2]) << 16 | UInt32(b[o + 3]) << 24 }
+        check(wav.count == 44 + 3200 && String(bytes: b[0..<4], encoding: .ascii) == "RIFF" && String(bytes: b[8..<12], encoding: .ascii) == "WAVE",
+              "wav header")
+        check(u32(24) == 16000 && b[22] == 1 && b[34] == 16 && u32(40) == 3200, "wav is 16 kHz mono 16-bit")
+        check(Int16(bitPattern: UInt16(b[44 + 20]) | UInt16(b[45 + 20]) << 8) == samples[10], "wav samples intact")
     }
 }
