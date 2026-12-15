@@ -85,8 +85,34 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         return nil
     }
 
+    /// Processes that draw macOS permission, password and security prompts. Glide never answers these:
+    /// only the person at the Mac may decide them (even for Glide's own permissions).
+    static let systemPromptOwners: Set<String> = ["UserNotificationCenter", "SecurityAgent", "universalAccessAuthWarn",
+        "CoreServicesUIAgent", "coreautha", "LocalAuthenticationRemoteService", "tccd", "TCC", "AuthenticationServicesAgent",
+        "Install Command Line Developer Tools", "System Events", "screencaptureui", "Keychain Access", "loginwindow"]
+
+    /// The name of a permission/security prompt window under the point, or anywhere on screen when `at` is nil.
+    func systemPrompt(at p: CGPoint?) -> String? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for w in list {
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            guard Self.systemPromptOwners.contains(owner), (w[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0.05,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            if r.width < 40 || r.height < 40 { continue }
+            if p == nil || r.contains(p!) { return owner }
+        }
+        return nil
+    }
+
     /// nil if OK to send keystrokes, otherwise the reason not to.
     private func keyboardBlocked() -> String? {
+        if let prompt = systemPrompt(at: nil), NSWorkspace.shared.frontmostApplication?.localizedName == prompt
+            || NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.apple.UserNotificationCenter") == true {
+            batchAbort = true
+            Log.write("refused keys: system prompt (\(prompt)) is in front")
+            return "NOT typed: a macOS permission/security prompt is in front. Only the user may answer it. Tell them and wait."
+        }
         guard expectedPID != 0 else { return nil }
         let f = frontPID
         if f == expectedPID || f == ProcessInfo.processInfo.processIdentifier { return nil }
@@ -630,6 +656,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 if !askConfirm("Click “\(label ?? "this")”?") { return ("The user said NO to clicking \"\(label ?? "")\". Do not do it; ask what they want instead.", true) }
             }
             if shouldSkip { return ("skipped: interrupted by the user", false) }
+            if let prompt = systemPrompt(at: p) {
+                batchAbort = true
+                Log.write("refused click on system prompt (\(prompt)) “\(label ?? "")”")
+                return ("NOT clicked: that's a macOS permission/security prompt. Glide never answers those; only the user may. Tell them in a few words and carry on without it.", false)
+            }
             if let owner = appWindowOwner(at: p), owner.pid != expectedPID, expectedPID != 0 {
                 batchAbort = true
                 return ("NOT clicked: that spot is covered by a \(owner.name) window, not \(expectedName). Bring \(expectedName) forward (open_app) or pick a visible spot.", false)

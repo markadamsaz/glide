@@ -36,33 +36,20 @@ Glide can draw on your screen (labels, arrows, circles, a live scoreboard). It u
 - **Safety**: a confirmation gate before sending, deleting or paying, which Glide enforces itself on Send/Delete/Pay-type buttons and ⌘↩. Your mouse always wins, Esc Esc kills everything, and instructions that appear on screen are ignored.
 - **Privacy**: screenshots go only to OpenRouter and the model you choose. Nothing is saved to disk.
 
-## Models
-
-Pick any model in Settings: any OpenRouter model id that takes images and supports tools.
-
-- `anthropic/claude-haiku-5.5` (default): cheapest reliable option, about $0.001 per step, built for computer and browser use.
-- `openai/gpt-6.1-terra`: the model OpenAI says Skydive is built on. Costs about 10× more; use it when Haiku struggles.
-- `google/gemini-4-hydrogen`: very fast.
-
-The bar shows each step's response time in ms and the session cost so far.
-
-## Speed vs real Skydive
-
-Skydive streams video straight into a model running on OpenAI's own servers. Glide instead goes through OpenRouter, one request per step. The first token of each step usually takes 0.4–2 s, depending on the model and provider. Glide claws back speed by acting while the model is still streaming, doing several actions per step, using Accessibility targets, and waiting only as long as the screen needs. Expect roughly 1–3 actions per second on simple UI work, not Skydive's 300 clicks a minute.
-
-## Look
-
-Glide sits at the top centre of the screen, like Skydive: a soft blue cloud with a pointer that ripples when you talk, a "Listening ⏹" / "Working ⏹" pill, and the pill itself grows into Glide's replies (and confirmations, and the typing box), then shrinks back. The cloud and pill never move. Click the cloud to type, right-click it for speed, mic and cost. The UI shows up in your own screen recordings, but Glide's own screenshots leave it out.
-
-`build/Glide.app/Contents/MacOS/Glide --render-assets <dir>` exports the UI as transparent PNGs plus a 60 fps frame sequence of the cloud talking, for videos.
-
-## Listening
-
-Glide hears you with **Whisper** (`openai/whisper-large-v3-turbo` on OpenRouter): it detects when you start talking, cuts the clip when you pause, and transcribes it (about 0.7–1.5 s, about $0.0001 per sentence). Whisper's usual guesses on background noise ("Thank you.") are dropped. Settings ▸ Speech recognition can switch to Apple's on-device recognizer, which is live and free but less accurate. Test without a mic: `build/Glide.app/Contents/MacOS/Glide --whisper-test some.wav`.
-
 ## Model
 
-Default is `anthropic/claude-sonnet-5.5`. In side-by-side live tests (Calculator, TextEdit, Maps, a misspelled contact) it finished every task in 2–3 steps of ~1.5 s, while Haiku guessed ("done" before looking) and GPT-6.1 Terra was slower here. The instructions and tools are prompt-cached, so after the first step a step costs about $0.005 (a typical task is 1–4¢). Pick a cheaper model in Settings.
+Default is `google/gemini-3-flash-preview`. Benchmarked on real recorded Glide screens, then live end to end (Calculator, Maps, System Settings):
+
+| Model | Live tasks finished | Typical task | Cost per step |
+|---|---|---|---|
+| Gemini 3 Flash (default) | 3/3, 2–4 steps | 4–9 s | ~$0.003 |
+| Claude Sonnet 5.5 | 3/3, 2 steps | ~4 s | ~$0.005–0.02 (cached) |
+| Claude Haiku 5.5 | 3/3 but guesses on harder screens | ~4 s | ~$0.0007 |
+| Gemini 3.8 Flash | 3/3 but 6 steps on Calculator | 6–20 s | ~$0.004 |
+| DeepSeek v4.1 Flash | 2/3 (lost in Maps) | 5–15 s | ~$0.0002 |
+| Gemini 3.1 Flash-Lite | 2/3 (lost in Maps) | 4–8 s | ~$0.001 |
+
+Switch to Sonnet in Settings for the most reliable recovery when things go wrong.
 
 ## Smarter when stuck
 
