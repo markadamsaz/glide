@@ -42,6 +42,9 @@ final class Settings: ObservableObject {
     /// 0.25 (slow, easy to follow) ... 2.0 (fast). Scales cursor glide time inversely.
     @Published var mouseSpeed: Double { didSet { d.set(mouseSpeed, forKey: "mouseSpeed") } }
     @Published var apiKey: String { didSet { Self.saveKey(apiKey) } }
+    /// "whisper" (OpenRouter, accurate) or "apple" (on-device, live, a little faster).
+    @Published var speechEngine: String { didSet { d.set(speechEngine, forKey: "speechEngine") } }
+    @Published var whisperModel: String { didSet { d.set(whisperModel, forKey: "whisperModel") } }
 
     private init() {
         model = d.string(forKey: "model") ?? "anthropic/claude-haiku-5.5"
@@ -50,6 +53,8 @@ final class Settings: ObservableObject {
         voiceEnabled = d.object(forKey: "voiceEnabled") as? Bool ?? true
         mouseSpeed = d.object(forKey: "mouseSpeed") as? Double ?? 1.0
         apiKey = Self.loadKey()
+        speechEngine = d.string(forKey: "speechEngine") ?? "whisper"
+        whisperModel = d.string(forKey: "whisperModel") ?? WhisperListener.defaultModel
     }
 
     static var supportDir: URL {

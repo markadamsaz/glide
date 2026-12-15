@@ -56,6 +56,10 @@ Glide sits at the top centre of the screen, like Skydive: a soft blue cloud with
 
 `build/Glide.app/Contents/MacOS/Glide --render-assets <dir>` exports the UI as transparent PNGs plus a 60 fps frame sequence of the cloud talking, for videos.
 
+## Listening
+
+Glide hears you with **Whisper** (`openai/whisper-large-v3-turbo` on OpenRouter): it detects when you start talking, cuts the clip when you pause, and transcribes it (about 0.7–1.5 s, about $0.0001 per sentence). Whisper's usual guesses on background noise ("Thank you.") are dropped. Settings ▸ Speech recognition can switch to Apple's on-device recognizer, which is live and free but less accurate. Test without a mic: `build/Glide.app/Contents/MacOS/Glide --whisper-test some.wav`.
+
 ## Memory
 
 Glide keeps up to 40 one-line notes about what you mean ("'my scratchpad' = the Glide test note in Notes", preferences, corrections) in `~/Library/Application Support/Glide/memory.json`. It saves them in the same step it's already taking, so learning costs no extra time. See or delete them in Settings ▸ Memory.

@@ -184,14 +184,18 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func startVoice() {
-        Voice.requestPermissions { [weak self] ok in
+        let whisper = settings.speechEngine != "apple"
+        Voice.requestPermissions(whisper: whisper) { [weak self] ok in
             guard let self, self.sessionActive else { return }
             guard ok else {
                 self.m.set { $0.micOn = false; $0.reply = "Microphone or Speech Recognition permission is off, so type instead (or allow it in System Settings)." }
                 return
             }
             let v = self.voice ?? Voice()
-            v.silenceGap = self.settings.speed.silenceGap
+            v.useWhisper = whisper
+            // Whisper hears each pause as the end of a request, so give natural mid-sentence pauses a little more room.
+            v.silenceGap = whisper ? max(0.6, self.settings.speed.silenceGap) : self.settings.speed.silenceGap
+            Log.write("voice: \(whisper ? "Whisper (\(self.settings.whisperModel))" : "Apple on-device"), gap \(v.silenceGap)s")
             v.onPartial = { [weak self] t in self?.m.set { $0.heard = t } }
             v.onLevel = { [weak self] l in self?.m.push(level: l) }
             v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true) }

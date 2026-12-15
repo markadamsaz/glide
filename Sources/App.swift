@@ -58,6 +58,14 @@ struct SettingsView: View {
                     Text(String(format: "%.2g×", s.mouseSpeed)).monospacedDigit().frame(width: 40)
                 }
                 Toggle("Listen to my voice", isOn: $s.voiceEnabled)
+                Picker("Speech recognition", selection: $s.speechEngine) {
+                    Text("Whisper (accurate, ~1 s)").tag("whisper")
+                    Text("Apple on-device (live, free)").tag("apple")
+                }
+                if s.speechEngine == "whisper" {
+                    TextField("Whisper model", text: $s.whisperModel).font(.system(size: 12, design: .monospaced))
+                }
+                Text("Changes apply the next time you start Glide (⌃⌥Space twice).").font(.caption).foregroundStyle(.secondary)
                 Toggle("Speak replies out loud", isOn: $s.speakReplies)
             }
             Section("Memory – what Glide has learned (\(memory.notes.count)/\(Memory.maxNotes))") {

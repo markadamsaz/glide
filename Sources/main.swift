@@ -6,6 +6,10 @@ if args.contains("--parse-test") {
     exit(SelfTest.parser() ? 0 : 1)
 }
 
+if let i = args.firstIndex(of: "--whisper-test"), i + 1 < args.count {
+    WhisperListener.fileTest(args[i + 1])
+}
+
 let app = NSApplication.shared
 if let i = args.firstIndex(of: "--render-assets") {
     let dir = i + 1 < args.count ? args[i + 1] : "assets"

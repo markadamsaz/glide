@@ -22,8 +22,15 @@ final class Voice: NSObject {
     private(set) var running = false
     /// Mute while Glide is speaking so it doesn't hear itself.
     var muted = false
+    /// Transcribe with Whisper on OpenRouter (accurate) instead of Apple's live on-device recognizer.
+    var useWhisper = true
+    private let whisper = WhisperListener()
 
-    static func requestPermissions(_ done: @escaping (Bool) -> Void) {
+    static func requestPermissions(whisper: Bool = false, _ done: @escaping (Bool) -> Void) {
+        if whisper { // Whisper only needs the microphone
+            AVCaptureDevice.requestAccess(for: .audio) { mic in DispatchQueue.main.async { done(mic) } }
+            return
+        }
         SFSpeechRecognizer.requestAuthorization { st in
             AVCaptureDevice.requestAccess(for: .audio) { mic in
                 DispatchQueue.main.async { done(st == .authorized && mic) }
@@ -36,9 +43,16 @@ final class Voice: NSObject {
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
         guard fmt.sampleRate > 0 else { onError?("No microphone found"); return }
+        if useWhisper {
+            whisper.silenceGap = silenceGap
+            whisper.onUtterance = { [weak self] t in self?.onUtterance?(t) }
+            whisper.onError = { [weak self] e in self?.onError?(e) }
+            whisper.prepare(from: fmt)
+            WhisperListener.warmUp()
+        }
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
             guard let self else { return }
-            if self.onLevel != nil {
+            if self.onLevel != nil || self.useWhisper {
                 var lvl: Float = 0
                 if !self.muted, let ch = buf.floatChannelData?[0], buf.frameLength > 0 {
                     let n = Int(buf.frameLength)
@@ -48,6 +62,10 @@ final class Voice: NSObject {
                     lvl = max(0, min(1, (db + 52) / 38))   // ~-52 dB (room) → 0, ~-14 dB (loud speech) → 1
                 }
                 DispatchQueue.main.async { self.onLevel?(lvl) }
+                if self.useWhisper {
+                    if self.muted { self.whisper.reset() } else { self.whisper.feed(buf, level: lvl) }
+                    return
+                }
             }
             guard !self.muted else { return }
             self.lock.lock(); let r = self.request; self.lock.unlock()
@@ -56,7 +74,7 @@ final class Voice: NSObject {
         engine.prepare()
         do { try engine.start() } catch { onError?("Mic failed: \(error.localizedDescription)"); return }
         running = true
-        beginRecognition()
+        if !useWhisper { beginRecognition() }
     }
 
     func stop() {
