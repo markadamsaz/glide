@@ -13,6 +13,15 @@ if args.contains("--dump-prompt") { // for offline model-behaviour tests
     FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: obj))
     exit(0)
 }
+if let i = args.firstIndex(of: "--ocr-test"), i + 3 < args.count, // --ocr-test image.png x y (pixels)
+   let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[i + 1]) as CFURL, nil),
+   let img = CGImageSourceCreateImageAtIndex(src, 0, nil), let x = Double(args[i + 2]), let y = Double(args[i + 3]) {
+    print("label at point: \(TextFinder.near(CGPoint(x: x, y: y), in: img, scale: 2) ?? "nil")")
+    exit(0)
+}
+if args.contains("--logic-test") {
+    exit(LogicTest.run() ? 0 : 1)
+}
 if args.contains("--parse-test") {
     exit(SelfTest.parser() ? 0 : 1)
 }

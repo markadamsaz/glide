@@ -42,6 +42,26 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     }
     private var confirmResolver: ((Bool) -> Void)?
     private var approvedUntil: CFAbsoluteTime = 0
+    // Commit gate: each time the user asks to save/submit/create, one commit button may be pressed (flagLock).
+    private var _commitAllowance = 0
+    var commitAllowance: Int {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _commitAllowance }
+        set { flagLock.lock(); _commitAllowance = newValue; flagLock.unlock() }
+    }
+    // Chat or a plain question: answer in the bubble, don't touch the screen (flagLock).
+    private var _talkOnly = false
+    var talkOnly: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _talkOnly }
+        set { flagLock.lock(); _talkOnly = newValue; flagLock.unlock() }
+    }
+    // Live dictation (runner queue), plus a flag the main thread can read (flagLock).
+    var dictation: Dictation?
+    var lastTyped = LastTyped()
+    private var _dictating = false
+    var dictating: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _dictating }
+        set { flagLock.lock(); _dictating = newValue; flagLock.unlock() }
+    }
     private var tookOver = false
     private var drawings: [String: Drawing] = [:]  // runner queue only
     private var drawCounter = 0
@@ -286,7 +306,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         Log.write("user (\(spoken ? "voice" : "typed")): \(t)")
         if confirmResolver != nil {
             let low = t.lowercased()
-            if low.range(of: #"^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|confirm|approved?|go for it|please do)\b"#, options: .regularExpression) != nil {
+            if low.range(of: #"^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|send|save|save it|save lead|submit|create it|add it|confirm|approved?|go for it|please do)\b"#, options: .regularExpression) != nil {
                 Log.write("confirm approved by \(spoken ? "voice" : "typing"): \(t)")
                 resolveConfirm(true); return
             }
@@ -304,6 +324,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             haltTask()
             return
         }
+        if spoken, dictating, finishDictation(t) { return }
+        commitAllowance = min(3, commitAllowance + Guardrails.commitRequests(in: t))
+        let intent = Intent.of(t)
+        talkOnly = intent != .task
+        if intent != .task { Log.write("intent: \(intent) (answer only, no screen actions)") }
         saidSinceUser = []; repeatSigs = []
         m.requestStartCost = m.cost
         Spending.shared.countRequest()
@@ -334,7 +359,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     /// (open an app, go to a site) without waiting for the sentence to end. Never interrupts a step in progress.
     func livePartial(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sessionActive, dictating { updateDictation(t); return }
         guard sessionActive, settings.actWhileTalking, confirmResolver == nil, m.state != .paused else { return }
+        // A question or chat ("can you hear me", "who was…") is answered once they finish, never acted on early.
+        if Intent.of(t) != .task, livePending == nil, liveDelivered == nil { return }
+        talkOnly = false
         let words = t.split(whereSeparator: { $0.isWhitespace })
         // One or two words ("go on", "can you") say nothing yet; acting on them means guessing.
         guard words.count >= 3 else { return }
@@ -424,6 +453,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 text += "USER IS STILL SPEAKING (unfinished, more words are coming and these may still change): \(live)\n\n"
             } else if stillTalking {
                 text += "(The user is still speaking; no new words yet. Only continue harmless first steps, otherwise wait.)\n\n"
+            }
+            if talkOnly && !newWords.isEmpty {
+                text += "(This is the user talking to you or asking a question, not a task. Answer in ONE short, friendly line with `say` and call `done` in the same turn. Don't touch the screen, don't continue earlier tasks, don't describe the screen unless they asked about it.)\n\n"
             }
             text += obs.text
             var content: [[String: Any]] = [["type": "text", "text": text]]
@@ -531,7 +563,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             // 4. Let the screen settle before looking again.
             m.set { $0.state = .acting }
             let tSettle = CFAbsoluteTimeGetCurrent()
-            let selfWaiting: Set<String> = ["open_app", "open_url", "say", "draw", "clear_drawings", "remember", "forget", "wait", "find_text", "lookup_contact"]
+            let selfWaiting: Set<String> = ["type", "dictate", "open_app", "open_url", "say", "draw", "clear_drawings", "remember", "forget", "wait", "find_text", "lookup_contact"]
             if res.toolCalls.allSatisfy({ selfWaiting.contains($0.name) }) {
                 await capture.waitForSettle(min: 0.03, quiet: 0.05, max: 0.25)   // these already waited for the screen
             } else {
@@ -645,7 +677,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         let ds = runnerDrawingsSummary()
         s += ds.isEmpty ? "Your drawings on screen: none\n" : "Your drawings on screen (invisible in the screenshot):\n\(ds)\n"
         if requests.count > 1 {
-            s += "Everything the user asked this session, oldest first: " + requests.suffix(8).map { "\"\($0)\"" }.joined(separator: "; ") + "\n"
+            s += "Earlier requests this session, oldest first (context only: they are finished unless the newest words carry on with them): " + requests.dropLast().suffix(6).map { "\"\($0)\"" }.joined(separator: "; ") + "\n"
         }
         return Observation(jpeg: jpeg, text: s)
     }
@@ -704,6 +736,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             Log.write("dropped stale \(call.name): user corrected themselves")
             return ("skipped: the user just corrected themselves; look at their newest words", false)
         }
+        if talkOnly, ["open_app", "open_url", "click", "type", "key", "drag", "scroll", "move", "dictate"].contains(call.name) {
+            Log.write("refused \(call.name): the user is only talking or asking a question")
+            return ("NOT done: the user is just talking to you or asking a question, not asking you to operate the Mac. Answer it yourself in ONE short line with `say` (from what you know, or what you can already see), then call `done`. Don't open, click or type anything.", false)
+        }
         let a = call.args
         let speed = settings.speed
         Input.glideSpeed = settings.mouseSpeed
@@ -732,7 +768,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         case "click":
             ensureTargetFocused()
             guard let (p, label0) = target() else { return ("error: give element or x,y", false) }
-            let label = label0 ?? ax.labelAt(p)
+            var label = label0 ?? ax.labelAt(p)
+            if label == nil, let img = capture.latestCGImage() {
+                // No accessibility label (web apps often have none): read the button's words off the screen,
+                // so a Send or Save button can never slip past the checks below.
+                let px = CGPoint(x: (p.x - capture.displayBounds.minX) * capture.scale, y: (p.y - capture.displayBounds.minY) * capture.scale)
+                label = TextFinder.near(px, in: img, scale: capture.scale)
+                if let l = label { Log.write("   click label read from screen: \"\(l)\"") }
+            }
             if let why = clickForbidden(at: p, label: label) {
                 batchAbort = true
                 Log.write("GUARD refused click “\(label ?? "")”: \(why)")
@@ -744,6 +787,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                     return ("NOT clicked: \"\(label ?? "")\" needs the user's OK, and they are still speaking. Wait until they finish.", true)
                 }
                 if !askConfirm("Click “\(label ?? "this")”?") { return ("The user said NO to clicking \"\(label ?? "")\". Do not do it; ask what they want instead.", true) }
+            } else if Guardrails.matches(Guardrails.commitLabels, label), (label?.count ?? 99) <= 40, !recentlyApproved {
+                // Save / Submit / Create / Add: filling a form is fine, committing it is the user's call.
+                if stepIsPartial || commitAllowance <= 0 {
+                    Log.write("GUARD held commit click “\(label ?? "")” (user hasn't asked to save/submit)")
+                    return ("NOT clicked: \"\(label ?? "")\" saves/submits/creates, and the user hasn't told you to do that yet. They are probably still giving details. Leave the form open exactly as it is, say nothing, and wait. Click it only after they say save / submit / create / done.", true)
+                }
+                commitAllowance -= 1
             }
             if shouldSkip { return ("skipped: interrupted by the user", false) }
             if let prompt = systemPrompt(at: p) {
@@ -825,17 +875,44 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 return ("NOT typed: \(why)", false)
             }
             if let why = keyboardBlocked() { return (why, false) }
+            var held = ""
+            if submitAfter, let why = returnGate(text: text) {
+                if why.hasPrefix("NOT ") || why.hasPrefix("The user") { return (why, true) }
+                submitAfter = false; held = why
+            }
             act("Typing")
-            if (a["replace"] as? Bool) == true {
+            let replace = (a["replace"] as? Bool) == true
+            if !replace { text = continuation(text, explicit: (a["continues"] as? Bool) == true) }
+            if replace {
                 if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator" {
                     Input.key("escape", repeatCount: 2)   // Calculator ignores ⌘A; Esc Esc = All Clear
                 } else { Input.key("cmd+a") }
                 usleep(30_000)
             }
             Input.type(text, fast: speed == .fastest)
+            noteTyped(text, replace: replace)
             let check = Self.verifyTyped(text) // read it back, like Freefall's verify step
-            if submitAfter { Input.key("return") }
-            return ("typed \(text.count) characters" + check, false)
+            if submitAfter { Input.key("return"); lastTyped = LastTyped() }
+            return ("typed \(text.count) characters" + check + held, false)
+
+        case "dictate":
+            ensureTargetFocused()
+            let text = a["text"] as? String ?? ""
+            if let why = typingForbidden(text) { batchAbort = true; return ("NOT typed: \(why)", false) }
+            if let why = keyboardBlocked() { return (why, false) }
+            act("Writing what you say")
+            let prefixed = continuation(text, explicit: (a["continues"] as? Bool) == true)
+            if prefixed.count > text.count { Input.type(String(prefixed.dropLast(text.count)), fast: true) }
+            Input.type(text, fast: speed == .fastest)
+            noteTyped(text, replace: false)
+            if stepIsPartial {
+                let after = a["after"] as? String ?? ""
+                dictation = Dictation(anchor: after, pid: frontPID, field: Dictation.focusedElement(), typed: text)
+                dictating = true
+                Log.write("dictation started after \"\(after)\" with \"\(text)\"")
+                return ("dictating: Glide now types the rest of their words into this field itself as they speak, and fixes words and punctuation when they finish. Don't type any of it yourself. Reply with no more tools now.", true)
+            }
+            return ("typed \(text.count) characters", false)
 
         case "key":
             ensureTargetFocused()
@@ -862,6 +939,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                     return ("NOT pressed: \(keys) often sends, and the user is still speaking. Wait until they finish.", true)
                 }
                 if !askConfirm("Press \(keys) (this often sends)?") { return ("The user said NO. Do not send.", true) }
+            }
+            if low == "return" || low == "enter", let why = returnGate(text: nil) { return (why, true) }
+            if low.replacingOccurrences(of: " ", with: "") == "cmd+shift+d", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.mail", !recentlyApproved {
+                if stepIsPartial { return ("NOT pressed: ⇧⌘D sends the email, and the user is still speaking.", true) }
+                if !askConfirm("Send this email?") { return ("The user said NO. Do not send.", true) }
             }
             if let why = keyboardBlocked() { return (why, false) }
             act("Pressing \(keys)")
@@ -1346,3 +1428,124 @@ extension Agent {
     }
 }
 
+
+// MARK: live dictation (see Dictation.swift)
+extension Agent {
+    /// New words while dictating: type the settled part straight into the field, no model call.
+    func updateDictation(_ partial: String) {
+        let fast = settings.speed == .fastest
+        ActionRunner.queue.async {
+            guard let d = self.dictation else { return }
+            guard d.stillFocused() else { self.endDictation("the field lost focus"); return }
+            guard let c = d.content(of: partial) else { return }
+            let target = Dictation.settledPart(c)
+            // Only move forward while they talk (no flicker from the recogniser changing its mind on old words);
+            // the finished words fix everything at the end.
+            guard target.count > d.typed.count else { return }
+            d.reconcile(to: target, fast: fast)
+            self.lastTyped = LastTyped(text: d.typed, pid: d.pid, field: d.field, at: CFAbsoluteTimeGetCurrent())
+        }
+    }
+
+    /// The finished words for a dictation: fix the field to match them exactly, then hand anything left
+    /// (a command said after the text) to the model. Returns true when the words were fully handled here.
+    func finishDictation(_ final: String) -> Bool {
+        guard dictating else { return false }
+        let fast = settings.speed == .fastest
+        // Never block the main thread on the action queue (actions call back to main): finish there, then come back.
+        ActionRunner.queue.async {
+            var note: String?
+            var handled = false
+            if let d = self.dictation {
+                if !d.stillFocused() {
+                    note = "(Live dictation stopped because the field lost focus. Glide had typed: \"\(d.typed)\". Check the field and finish it.)"
+                } else if let c = d.content(of: final) {
+                    let (text, command) = Dictation.splitCommands(c)
+                    d.reconcile(to: text, fast: fast)
+                    self.lastTyped = LastTyped(text: text, pid: d.pid, field: d.field, at: CFAbsoluteTimeGetCurrent())
+                    Log.write("dictation finished: typed \"\(text)\"\(command.isEmpty ? "" : ", left for the model: \"\(command)\"")")
+                    if command.isEmpty { handled = true }
+                    else { note = "(Glide already typed the dictated text into the field exactly as: \"\(text)\". Don't type it again. Only do the rest: \"\(command)\".)" }
+                } else {
+                    note = "(Glide typed this live while they talked: \"\(d.typed)\". Compare it with their finished words and fix it with type replace=true if it's wrong.)"
+                }
+                self.endDictation(nil)
+            }
+            DispatchQueue.main.async {
+                if handled {
+                    self.liveDelivered = nil; self.livePending = nil; self.finalAfterLive = false
+                    self.requests.append(final)
+                    if self.loopTask == nil { self.m.set { $0.state = self.voice?.running == true ? .listening : .idle; $0.activity = "" } }
+                    return
+                }
+                guard let note else { self.userInput(final, spoken: true); return } // dictation had already ended
+                self.commitAllowance = min(3, self.commitAllowance + Guardrails.commitRequests(in: final))
+                self.talkOnly = false
+                self.liveDelivered = nil; self.livePending = nil
+                self.finalAfterLive = true
+                self.inbox.append(final + "\n" + note)
+                self.requests.append(final)
+                if self.loopTask == nil { self.startLoop() } else { self.interrupt = true }
+            }
+        }
+        return true
+    }
+
+    /// Runner queue.
+    func endDictation(_ why: String?) {
+        if dictation != nil, let why { Log.write("dictation ended: \(why)") }
+        dictation = nil
+        dictating = false
+        m.set { $0.activity = "" }
+    }
+}
+
+// MARK: Return key, continuing text
+extension Agent {
+    /// nil if pressing Return here is fine. A "NOT…/The user…" string refuses; anything else is a note to add
+    /// after typing without pressing Return. Runner queue.
+    func returnGate(text: String?) -> String? {
+        guard !recentlyApproved else { return nil }
+        switch Guardrails.returnRisk() {
+        case .none: return nil
+        case .send:
+            if stepIsPartial { return "NOT pressed Return: here it sends the message, and the user is still speaking." }
+            let what = text.map { "Send “\($0.prefix(60))”?" } ?? "Send this message?"
+            return askConfirm(what) ? nil : "The user said NO. Do not send it."
+        case .commit:
+            if !stepIsPartial && commitAllowance > 0 { commitAllowance -= 1; return nil }
+            Log.write("GUARD held Return in a web form field (would submit)")
+            return text == nil
+                ? "NOT pressed: Return here would submit the form, and the user hasn't said to. Leave it and wait for them."
+                : " (did NOT press Return: it would submit the form and the user hasn't said to. Wait for them.)"
+        }
+    }
+
+    /// Text that carries on from what Glide just typed in the same field: drop a sentence end the speech
+    /// recogniser guessed at a pause ("…right now. And" → "…right now and") and keep one space between.
+    func continuation(_ text: String, explicit: Bool) -> String {
+        guard lastTyped.continuable(), let first = text.first else { return text }
+        let prev = lastTyped.text
+        // Automatic only when Glide can tell it's the same field; otherwise the model must say so.
+        let auto = (first.isLowercase || first == " ") && lastTyped.field != nil
+        guard explicit || auto else { return text }
+        var out = text
+        var tail = prev
+        var trailingSpace = false
+        if tail.hasSuffix(" ") { tail.removeLast(); trailingSpace = true }
+        if let end = tail.last, ".!?".contains(end) {
+            Input.key("backspace", repeatCount: trailingSpace ? 2 : 1)
+            usleep(15_000)
+            lastTyped.text = String(tail.dropLast())
+            trailingSpace = false
+            Log.write("   continuing previous text: removed a guessed “\(end)”")
+        }
+        if !trailingSpace && !out.hasPrefix(" ") && !(lastTyped.text.last?.isWhitespace ?? true) { out = " " + out }
+        return out
+    }
+
+    func noteTyped(_ text: String, replace: Bool) {
+        let base = replace || !lastTyped.continuable() ? "" : lastTyped.text
+        lastTyped = LastTyped(text: base + text, pid: frontPID, field: Dictation.focusedElement(), at: CFAbsoluteTimeGetCurrent())
+    }
+}

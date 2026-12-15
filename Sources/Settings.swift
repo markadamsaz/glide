@@ -12,7 +12,7 @@ enum SpeedMode: String, CaseIterable, Identifiable {
     var minSettle: Double { self == .fastest ? 0.06 : 0.15 }
     /// Screen counts as "settled" once no new frame arrived for this long.
     var quietWindow: Double { self == .fastest ? 0.08 : 0.15 }
-    var maxSettle: Double { self == .fastest ? 0.8 : 1.5 }
+    var maxSettle: Double { self == .fastest ? 0.5 : 1.0 }
     /// How long the cursor takes to glide to a target (seconds), before the user's mouse-speed scale.
     var cursorGlide: Double { self == .fastest ? 0.03 : 0.12 }
     var axBudget: Double { self == .fastest ? 0.08 : 0.15 }

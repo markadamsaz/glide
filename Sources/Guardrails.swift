@@ -30,6 +30,45 @@ enum Guardrails {
         #"(^|[\s;&|`(])(rm|rmdir|srm|sudo|su|dd|mkfs|diskutil|shred|chmod|chown|chflags|tccutil|csrutil|spctl|launchctl|killall|pkill|kill|defaults\s+(write|delete)|osascript|security|mv|truncate|find\s.*-delete|xattr|crontab|curl\s.*\|\s*(sh|bash|zsh)|>\s*/)\b"#,
         options: [.caseInsensitive])
 
+    /// Buttons that commit a form: save, submit, create, add… Filling a form is fine; committing it needs the user to say so.
+    static let commitLabels = try! NSRegularExpression(pattern:
+        #"^[\s+✓✔]*(save|submit|create|add|update|apply|done|finish|book|schedule|register|sign up|place|confirm)\b"#,
+        options: [.caseInsensitive])
+
+    /// Words in what the user said that ask for a commit ("save it", "create the lead", "add a contact", "I'm done").
+    static let commitVerbs = try! NSRegularExpression(pattern:
+        #"\b(save|saving|submit|create|done|finish|finished|that's it|that's all|go ahead|update it|apply|book|schedule|register|publish|post it|confirm|add (a |an |new |another |the new )?(lead|contact|customer|task|event|item|row|record|entry|appointment|deal|job|account|it|him|her|them|this|that)|add lead)\b"#,
+        options: [.caseInsensitive])
+
+    static func commitRequests(in s: String) -> Int {
+        commitVerbs.numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s))
+    }
+
+    static let messengers: Set<String> = ["com.apple.MobileSMS", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "net.whatsapp.WhatsApp",
+        "desktop.WhatsApp", "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop", "com.microsoft.teams2", "com.microsoft.teams",
+        "com.facebook.archon", "com.apple.mail"]
+    static let browsers: Set<String> = ["com.google.Chrome", "com.apple.Safari", "company.thebrowser.Browser", "com.microsoft.edgemac",
+        "org.mozilla.firefox", "com.brave.Browser", "com.operasoftware.Opera", "com.vivaldi.Vivaldi", "com.openai.atlas"]
+
+    enum ReturnRisk { case none, send, commit }
+    /// What pressing Return in the focused field would do: send a message, submit a web form, or nothing much.
+    static func returnRisk() -> ReturnRisk {
+        let sys = AXUIElementCreateSystemWide()
+        var f: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success, let f else { return .none }
+        let el = f as! AXUIElement
+        func str(_ a: String) -> String { var v: CFTypeRef?; AXUIElementCopyAttributeValue(el, a as CFString, &v); return (v as? String) ?? "" }
+        let role = str("AXRole"), sub = str("AXSubrole")
+        let words = [str("AXDescription"), str("AXTitle"), str("AXPlaceholderValue"), str("AXHelp")].joined(separator: " ").lowercased()
+        let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        if sub == "AXSearchField" || role == "AXComboBox" || words.range(of: #"search|address|url|find|filter|go to|jump|query"#, options: .regularExpression) != nil { return .none }
+        if messengers.contains(bundle) && bundle != "com.apple.mail" { return .send }
+        if words.range(of: #"message|reply|comment|chat|write a|tweet|post"#, options: .regularExpression) != nil { return .send }
+        if role == "AXTextArea" { return .none }   // Return is a new line
+        if role == "AXTextField" && browsers.contains(bundle) { return .commit } // Return submits the web form
+        return .none
+    }
+
     static func matches(_ re: NSRegularExpression, _ s: String?) -> Bool {
         guard let s, !s.isEmpty else { return false }
         return re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
