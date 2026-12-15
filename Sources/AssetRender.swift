@@ -72,16 +72,6 @@ private struct StillUI: View {
         VStack(spacing: 4) {
             Blob(model: m, fixedLevel: level, fixedState: m.state, fixedTime: t).frame(width: 66, height: 66)
             StatusPill(m: m, glass: false)
-            if let c = m.confirmText {
-                Text(c + "   Cancel   Go ahead ⌘↩").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                    .padding(12).background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(0.88)))
-            } else if !m.heard.isEmpty || !m.reply.isEmpty {
-                Text(m.heard.isEmpty ? m.reply : "“\(m.heard)”")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(m.heard.isEmpty ? Color.white : Color.white.opacity(0.72))
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(Color.black.opacity(0.86)))
-            }
         }
         .padding(16)
     }

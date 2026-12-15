@@ -52,7 +52,7 @@ Skydive streams video straight into a model running on OpenAI's own servers. Gli
 
 ## Look
 
-Glide sits at the top centre of the screen, like Skydive: a soft blue cloud with a pointer that ripples when you talk, a "Listening ⏹" / "Working ⏹" pill, and replies in a black bubble. Click the cloud to type, right-click it for speed, mic and cost. The UI shows up in your own screen recordings, but Glide's own screenshots leave it out.
+Glide sits at the top centre of the screen, like Skydive: a soft blue cloud with a pointer that ripples when you talk, a "Listening ⏹" / "Working ⏹" pill, and the pill itself grows into Glide's replies (and confirmations, and the typing box), then shrinks back. The cloud and pill never move. Click the cloud to type, right-click it for speed, mic and cost. The UI shows up in your own screen recordings, but Glide's own screenshots leave it out.
 
 `build/Glide.app/Contents/MacOS/Glide --render-assets <dir>` exports the UI as transparent PNGs plus a 60 fps frame sequence of the cloud talking, for videos.
 

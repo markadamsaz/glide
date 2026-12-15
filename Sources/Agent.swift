@@ -119,7 +119,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         m.onToggleMic = { [weak self] in self?.toggleMic() }
         monitor.onDoubleEscape = { [weak self] in DispatchQueue.main.async { self?.stopSession() } }
         monitor.onUserMouse = { [weak self] in DispatchQueue.main.async { self?.userTookOver() } }
-        monitor.isOwnUI = { [weak self] p in self?.hud.globalFrame.insetBy(dx: -4, dy: -4).contains(p) ?? false }
+        monitor.isOwnUI = { [weak self] p in self?.hud.interactiveGlobalFrame.contains(p) ?? false }
         // Remember the last app you were really using, so Glide's own bar is never the "target".
         let me = ProcessInfo.processInfo.processIdentifier
         if let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != me { lastRealApp = f }

@@ -54,38 +54,39 @@ final class HUDModel: ObservableObject {
     var onConfirm: ((Bool) -> Void)?
     var onToggleMic: (() -> Void)?
     var onWantsTyping: (() -> Void)?
+    /// Where the pill currently is inside the panel (for letting clicks through everywhere else).
+    var pillFrame: CGRect = .zero
 
     func set(_ change: @escaping (HUDModel) -> Void) {
         if Thread.isMainThread { change(self) } else { DispatchQueue.main.async { change(self) } }
     }
 }
 
-// MARK: - Top-of-screen UI: blob, status pill, speech bubble
+// MARK: - Top-of-screen UI: the cloud, and one pill that morphs into replies
 
 struct HUDView: View {
     @ObservedObject var m: HUDModel
     @ObservedObject var settings = Settings.shared
-    @FocusState private var focused: Bool
+
+    static let size = CGSize(width: 380, height: 300)   // fixed: the window never moves or resizes
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-            VStack(spacing: 4) {
-                Blob(model: m)
-                    .frame(width: 66, height: 66)
-                    .contentShape(Circle())
-                    .onTapGesture { m.onWantsTyping?() }
-                    .contextMenu { menu }
-                    .help("Click to type · right-click for options")
-                StatusPill(m: m)
-                bubble(now: ctx.date)
-                if m.typing { field }
-            }
-            .padding(.horizontal, 14).padding(.bottom, 12)
-            .fixedSize()
+        VStack(spacing: 4) {
+            Blob(model: m)
+                .frame(width: 66, height: 66)
+                .contentShape(Circle())
+                .onTapGesture { m.onWantsTyping?() }
+                .contextMenu { menu }
+                .help("Click to type · right-click for options")
+            StatusPill(m: m)
+                .background(GeometryReader { g in
+                    Color.clear.onAppear { m.pillFrame = g.frame(in: .named("hud")) }
+                        .onChange(of: g.frame(in: .named("hud"))) { _, f in m.pillFrame = f }
+                })
+            Spacer(minLength: 0)
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.8), value: m.state)
-        .animation(.spring(response: 0.32, dampingFraction: 0.8), value: m.confirmText)
-        .animation(.spring(response: 0.32, dampingFraction: 0.8), value: m.typing)
+        .frame(width: Self.size.width, height: Self.size.height, alignment: .top)
+        .coordinateSpace(name: "hud")
     }
 
     @ViewBuilder private var menu: some View {
@@ -98,86 +99,27 @@ struct HUDView: View {
         Text(String(format: "This session: $%.3f", m.cost))
         if m.lastStepMs > 0 { Text("Last step: \(m.lastStepMs) ms") }
     }
-
-    @ViewBuilder private func bubble(now: Date) -> some View {
-        if let c = m.confirmText {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "hand.raised.fill").foregroundStyle(GlideColor.sky)
-                    Text(c).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button { m.onConfirm?(false) } label: {
-                        Text("Cancel").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Capsule().fill(Color.white.opacity(0.16)))
-                    }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
-                    // ⌘Return, never plain Return: a stray Return keypress must not approve a send/delete.
-                    Button { m.onConfirm?(true) } label: {
-                        Text("Go ahead ⌘↩").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Capsule().fill(GlideColor.blue))
-                    }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
-                }
-            }
-            .padding(12)
-            .frame(width: 330)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(0.88)))
-            .transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
-        } else if let (text, live) = bubbleText(now: now) {
-            Text(text)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(live ? Color.white.opacity(0.72) : .white)
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
-                .frame(maxWidth: 340)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(Color.black.opacity(0.86)))
-                .transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
-        }
-    }
-
-    /// What you just said (while it's fresh), else Glide's last reply for a few seconds.
-    private func bubbleText(now: Date) -> (String, Bool)? {
-        if !m.heard.isEmpty, now.timeIntervalSince(m.heardAt) < 3, m.state == .listening || m.state == .thinking {
-            return ("“\(m.heard)”", true)
-        }
-        let replyFor: TimeInterval = m.state == .error ? 30 : 7
-        if !m.reply.isEmpty, now.timeIntervalSince(m.replyAt) < replyFor { return (m.reply, false) }
-        return nil
-    }
-
-    private var field: some View {
-        TextField(m.micOn ? "Type, or just speak…" : "What should Glide do?", text: $m.input)
-            .textFieldStyle(.plain)
-            .font(.system(size: 13))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .frame(width: 330)
-            .background(Capsule().fill(Color.black.opacity(0.86)))
-            .overlay(Capsule().stroke(GlideColor.blue.opacity(0.7), lineWidth: 1))
-            .focused($focused)
-            .onAppear { DispatchQueue.main.async { focused = true } }
-            .onExitCommand { m.typing = false; m.input = "" }
-            .onSubmit {
-                let t = m.input.trimmingCharacters(in: .whitespacesAndNewlines)
-                m.input = ""
-                m.typing = false
-                if !t.isEmpty { m.onSubmit?(t) }
-            }
-            .transition(.opacity)
-    }
 }
 
-/// Frosted pill under the blob: "Listening ⏹", "Working ⏹", or the current action.
+/// The frosted pill under the cloud. Normally "Listening ⏹" / "Working ⏹"; it grows (same style)
+/// to show Glide's reply, a confirmation, or the typing box, then shrinks back.
 struct StatusPill: View {
     @ObservedObject var m: HUDModel
     var glass = true   // NSVisualEffectView can't be drawn off-screen, so asset renders turn it off
+    @FocusState private var focused: Bool
 
-    private var text: String {
+    private enum Mode: Equatable { case status, reply, confirm, typing }
+
+    private func mode(_ now: Date) -> Mode {
+        if m.confirmText != nil { return .confirm }
+        if m.typing { return .typing }
+        let busy = m.state == .thinking || m.state == .acting
+        let keep: TimeInterval = m.state == .error ? 30 : 8
+        if !m.reply.isEmpty, busy || now.timeIntervalSince(m.replyAt) < keep { return .reply }
+        return .status
+    }
+
+    private var status: String {
         if m.state == .acting, !m.activity.isEmpty { return m.activity }
         if m.state == .paused { return "Paused – you have control" }
         if m.state == .listening, !m.micOn { return "Ready" }
@@ -185,32 +127,96 @@ struct StatusPill: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            if m.state == .error {
-                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(.orange)
-            }
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.black.opacity(0.82))
-                .lineLimit(1)
-                .frame(maxWidth: 220)
-                .fixedSize()
-            Button { m.onStop?() } label: {
-                ZStack {
-                    Circle().fill(Color.black.opacity(0.88))
-                    RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 6, height: 6)
-                }
-                .frame(width: 17, height: 17)
-            }
-            .buttonStyle(.plain)
-            .help("Stop Glide (Esc Esc)")
+        TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
+            let md = mode(ctx.date)
+            content(md)
+                .padding(.leading, md == .status ? 11 : 13)
+                .padding(.trailing, 4)
+                .padding(.vertical, md == .status ? 4 : 8)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(glass ? 0.78 : 0.92)))
+                .background(glass ? AnyView(GlassBlur().clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous)))
+                                  : AnyView(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color(white: 0.93))))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.white.opacity(0.7), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                .animation(.spring(response: 0.38, dampingFraction: 0.86), value: md)
+                .animation(.spring(response: 0.38, dampingFraction: 0.86), value: m.reply)
         }
-        .padding(.leading, 11).padding(.trailing, 4).padding(.vertical, 4)
-        .background(Capsule().fill(Color.white.opacity(glass ? 0.78 : 0.92)))   // white tint on top of the glass
-        .background(glass ? AnyView(GlassBlur().clipShape(Capsule())) : AnyView(Capsule().fill(Color(white: 0.93))))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         .environment(\.colorScheme, .light)
+    }
+
+    @ViewBuilder private func content(_ md: Mode) -> some View {
+        switch md {
+        case .status:
+            HStack(spacing: 7) {
+                if m.state == .error {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                }
+                Text(status).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.black.opacity(0.82))
+                    .lineLimit(1).truncationMode(.tail).frame(maxWidth: 230).fixedSize()
+                    .contentTransition(.opacity)
+                stop
+            }
+        case .reply:
+            HStack(alignment: .top, spacing: 10) {
+                Text(m.reply).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.black.opacity(0.85))
+                    .lineLimit(5).multilineTextAlignment(.leading)
+                    .frame(maxWidth: 280, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity)
+                stop
+            }
+        case .confirm:
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "hand.raised.fill").foregroundStyle(GlideColor.blue)
+                    Text(m.confirmText ?? "").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.black.opacity(0.85))
+                        .frame(maxWidth: 250, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button { m.onConfirm?(false) } label: {
+                        Text("Cancel").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.black.opacity(0.8))
+                            .padding(.horizontal, 12).padding(.vertical, 5)
+                            .background(Capsule().fill(Color.black.opacity(0.07)))
+                    }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                    // ⌘Return, never plain Return: a stray Return keypress must not approve a send/delete.
+                    Button { m.onConfirm?(true) } label: {
+                        Text("Go ahead ⌘↩").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 5)
+                            .background(Capsule().fill(GlideColor.blue))
+                    }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+                }
+            }
+            .padding(.trailing, 6)
+            .frame(width: 290)
+        case .typing:
+            HStack(spacing: 8) {
+                TextField(m.micOn ? "Type, or just speak…" : "What should Glide do?", text: $m.input)
+                    .textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(Color.black.opacity(0.85))
+                    .frame(width: 250)
+                    .focused($focused)
+                    .onAppear { DispatchQueue.main.async { focused = true } }
+                    .onExitCommand { m.typing = false; m.input = "" }
+                    .onSubmit {
+                        let t = m.input.trimmingCharacters(in: .whitespacesAndNewlines)
+                        m.input = ""
+                        m.typing = false
+                        if !t.isEmpty { m.onSubmit?(t) }
+                    }
+                stop
+            }
+        }
+    }
+
+    private var stop: some View {
+        Button { m.onStop?() } label: {
+            ZStack {
+                Circle().fill(Color.black.opacity(0.88))
+                RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 6, height: 6)
+            }
+            .frame(width: 17, height: 17)
+        }
+        .buttonStyle(.plain)
+        .help("Stop Glide (Esc Esc)")
     }
 }
 
@@ -344,12 +350,14 @@ final class HUDPanel: NSPanel {
 final class HUDController {
     let model = HUDModel()
     private(set) var panel: HUDPanel!
+    private var mouseTimer: Timer?
+    private var forcedThrough = false
 
     init() {
         let host = NSHostingView(rootView: HUDView(m: model))
         host.wantsLayer = true
         host.layer?.backgroundColor = .clear
-        panel = HUDPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+        panel = HUDPanel(contentRect: NSRect(origin: .zero, size: HUDView.size),
                          styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
                          backing: .buffered, defer: false)
         panel.isOpaque = false
@@ -365,31 +373,35 @@ final class HUDController {
         host.translatesAutoresizingMaskIntoConstraints = true
         host.autoresizingMask = [.width, .height]
         model.onWantsTyping = { [weak self] in self?.focusInput() }
-        // Keep the panel sized to its content, centred, top edge pinned under the menu bar.
-        sub = model.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.fit() }
-        }
-        // Bubbles expire on a clock, not on a model change: re-fit now and then so the panel shrinks back.
-        refit = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        // The window is a fixed size, so clicks on its empty parts must fall through to the app
+        // underneath: only the cloud and the pill take the mouse.
+        mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             guard let self, self.panel.isVisible else { return }
-            self.fit()
+            let p = NSEvent.mouseLocation
+            let f = self.panel.frame
+            let local = CGPoint(x: p.x - f.minX, y: f.maxY - p.y) // top-left origin, like SwiftUI
+            let through = self.forcedThrough || !self.interactiveLocal.contains(local)
+            if self.panel.ignoresMouseEvents != through { self.panel.ignoresMouseEvents = through }
         }
     }
-    private var refit: Timer?
-    private var sub: AnyCancellable?
 
-    private func fit() {
-        guard let host = panel.contentView else { return }
-        let size = host.fittingSize
+    /// Cloud + pill, in panel coordinates (top-left origin).
+    private var interactiveLocal: CGRect {
+        let w = HUDView.size.width
+        let cloud = CGRect(x: w / 2 - 36, y: 0, width: 72, height: 70)
+        return cloud.union(model.pillFrame).insetBy(dx: -4, dy: -4)
+    }
+
+    private func place() {
         let screen = NSScreen.screens.first ?? NSScreen.main!
         let top = screen.visibleFrame.maxY + 2
-        let f = NSRect(x: (screen.frame.midX - size.width / 2).rounded(), y: top - size.height,
-                       width: size.width, height: size.height)
+        let s = HUDView.size
+        let f = NSRect(x: (screen.frame.midX - s.width / 2).rounded(), y: top - s.height, width: s.width, height: s.height)
         if f != panel.frame { panel.setFrame(f, display: true) }
     }
 
     func show() {
-        fit()
+        place()
         panel.orderFrontRegardless()
     }
 
@@ -401,15 +413,24 @@ final class HUDController {
         panel.makeKeyAndOrderFront(nil)
     }
 
-    /// Panel frame in global top-left coordinates (what CGEvent uses).
+    /// The whole (fixed) panel in global top-left coordinates (what CGEvent uses).
     var globalFrame: CGRect {
         let f = panel.frame
         let mainH = NSScreen.screens.first?.frame.height ?? f.maxY
         return CGRect(x: f.minX, y: mainH - f.maxY, width: f.width, height: f.height)
     }
 
+    /// Just the cloud and pill, in global top-left coordinates.
+    var interactiveGlobalFrame: CGRect {
+        let g = globalFrame
+        return interactiveLocal.offsetBy(dx: g.minX, dy: g.minY)
+    }
+
     /// Glide's own clicks must never land on its UI: let them pass through while it acts nearby.
     func setClickThrough(_ on: Bool) {
-        DispatchQueue.main.async { self.panel.ignoresMouseEvents = on }
+        DispatchQueue.main.async {
+            self.forcedThrough = on
+            self.panel.ignoresMouseEvents = on || !self.panel.isVisible
+        }
     }
 }
