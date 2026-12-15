@@ -272,6 +272,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         guard sessionActive, m.state == .thinking || m.state == .acting else { return }
         interrupt = true
         tookOver = true
+        Log.write("paused: the user moved the mouse (took over)")
         streamTask?.cancel()
         m.set { $0.state = .paused; $0.activity = "Say or type to continue" }
     }
