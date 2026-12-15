@@ -9,7 +9,7 @@ struct Drawing {
     var radius: CGFloat = 0
     var size: CGSize = .zero
     var text: String = ""
-    var color: NSColor = .systemRed
+    var color: NSColor = GlideColor.ns
     var fontSize: CGFloat = 28
     var lineWidth: CGFloat = 4
 
@@ -148,14 +148,14 @@ final class OverlayView: NSView {
 
 extension NSColor {
     static func named(_ s: String?) -> NSColor {
-        guard let s = s?.lowercased().trimmingCharacters(in: .whitespaces), !s.isEmpty else { return .systemRed }
-        let map: [String: NSColor] = ["red": .systemRed, "blue": .systemBlue, "green": .systemGreen, "yellow": .systemYellow,
+        guard let s = s?.lowercased().trimmingCharacters(in: .whitespaces), !s.isEmpty else { return GlideColor.ns }
+        let map: [String: NSColor] = ["red": .systemRed, "blue": GlideColor.ns, "green": .systemGreen, "yellow": .systemYellow,
                                       "orange": .systemOrange, "purple": .systemPurple, "pink": .systemPink, "white": .white,
                                       "black": .black, "gray": .systemGray, "grey": .systemGray, "teal": .systemTeal, "cyan": .cyan]
         if let c = map[s] { return c }
         var hex = s.hasPrefix("#") ? String(s.dropFirst()) : s
         if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
-        guard hex.count == 6, let v = UInt32(hex, radix: 16) else { return .systemRed }
+        guard hex.count == 6, let v = UInt32(hex, radix: 16) else { return GlideColor.ns }
         return NSColor(srgbRed: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255,
                        blue: CGFloat(v & 0xff) / 255, alpha: 1)
     }

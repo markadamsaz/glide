@@ -7,6 +7,12 @@ if args.contains("--parse-test") {
 }
 
 let app = NSApplication.shared
+if let i = args.firstIndex(of: "--render-assets") {
+    let dir = i + 1 < args.count ? args[i + 1] : "assets"
+    app.setActivationPolicy(.accessory)
+    MainActor.assumeIsolated { AssetRender.run(dir: dir) }
+    exit(0)
+}
 if args.contains("--self-test") {
     app.setActivationPolicy(.accessory)
     Task { await SelfTest.system(); exit(0) }

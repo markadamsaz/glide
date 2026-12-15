@@ -7,6 +7,8 @@ final class Voice: NSObject {
     var onPartial: ((String) -> Void)?
     var onUtterance: ((String) -> Void)?
     var onError: ((String) -> Void)?
+    /// Mic loudness 0...1, about 40 times a second, on the main thread (drives the blob).
+    var onLevel: ((Float) -> Void)?
     var silenceGap: Double = 0.7
 
     private let engine = AVAudioEngine()
@@ -35,7 +37,19 @@ final class Voice: NSObject {
         let fmt = input.outputFormat(forBus: 0)
         guard fmt.sampleRate > 0 else { onError?("No microphone found"); return }
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
-            guard let self, !self.muted else { return }
+            guard let self else { return }
+            if self.onLevel != nil {
+                var lvl: Float = 0
+                if !self.muted, let ch = buf.floatChannelData?[0], buf.frameLength > 0 {
+                    let n = Int(buf.frameLength)
+                    var sum: Float = 0
+                    for i in 0..<n { sum += ch[i] * ch[i] }
+                    let db = 20 * log10(max(sqrt(sum / Float(n)), 1e-6))
+                    lvl = max(0, min(1, (db + 52) / 38))   // ~-52 dB (room) → 0, ~-14 dB (loud speech) → 1
+                }
+                DispatchQueue.main.async { self.onLevel?(lvl) }
+            }
+            guard !self.muted else { return }
             self.lock.lock(); let r = self.request; self.lock.unlock()
             r?.append(buf)
         }

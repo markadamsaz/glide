@@ -50,6 +50,16 @@ The bar shows each step's response time in ms and the session cost so far.
 
 Skydive streams video straight into a model running on OpenAI's own servers. Glide instead goes through OpenRouter, one request per step. The first token of each step usually takes 0.4–2 s, depending on the model and provider. Glide claws back speed by acting while the model is still streaming, doing several actions per step, using Accessibility targets, and waiting only as long as the screen needs. Expect roughly 1–3 actions per second on simple UI work, not Skydive's 300 clicks a minute.
 
+## Look
+
+Glide sits at the top centre of the screen, like Skydive: a soft blue cloud with a pointer that ripples when you talk, a "Listening ⏹" / "Working ⏹" pill, and replies in a black bubble. Click the cloud to type, right-click it for speed, mic and cost. The UI shows up in your own screen recordings, but Glide's own screenshots leave it out.
+
+`build/Glide.app/Contents/MacOS/Glide --render-assets <dir>` exports the UI as transparent PNGs plus a 60 fps frame sequence of the cloud talking, for videos.
+
+## Memory
+
+Glide keeps up to 40 one-line notes about what you mean ("'my scratchpad' = the Glide test note in Notes", preferences, corrections) in `~/Library/Application Support/Glide/memory.json`. It saves them in the same step it's already taking, so learning costs no extra time. See or delete them in Settings ▸ Memory.
+
 ## Focus safety
 
 Glide never clicks a spot that's covered by another app's window, and never types or presses keys unless the app it's looking at is in front. If a click switches apps, it stops and looks again before doing anything else.

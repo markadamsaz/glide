@@ -47,6 +47,7 @@ swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 \
   -framework AVFoundation -framework Carbon -framework ApplicationServices \
   Sources/*.swift -o "$APP/Contents/MacOS/Glide" 2> >(grep -E "error" >&2 || true)
 cp Info.plist "$APP/Contents/Info.plist"
+cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 [[ -f "$KC" ]] || make_identity
 security unlock-keychain -p "$(cat "$SIGN_DIR/keychain.pw")" "$KC"

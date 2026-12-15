@@ -1,0 +1,74 @@
+import Foundation
+
+/// What Glide has learned about you: short, reusable notes ("'my notes' = the Work folder in Notes",
+/// "use Chrome, not Safari"). Kept small on purpose (max 40 one-liners) so every request stays fast.
+/// Stored at ~/Library/Application Support/Glide/memory.json (0600).
+final class Memory: ObservableObject {
+    static let shared = Memory()
+    static let maxNotes = 40
+    static let maxChars = 200
+
+    struct Note: Codable, Identifiable, Equatable {
+        var id: Int
+        var text: String
+        var updated: Date
+    }
+
+    @Published private(set) var notes: [Note] = []
+    private let url: URL
+    private let lock = NSLock()
+
+    private init() {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Glide", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        url = dir.appendingPathComponent("memory.json")
+        if let d = try? Data(contentsOf: url), let n = try? JSONDecoder().decode([Note].self, from: d) { notes = n }
+    }
+
+    /// Adds a note, or rewrites note `replaces`. Returns a short result for the model.
+    func remember(_ raw: String, replaces: Int? = nil) -> String {
+        let text = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxChars))
+        guard !text.isEmpty else { return "error: empty note" }
+        lock.lock(); defer { lock.unlock() }
+        var n = notes
+        if let r = replaces, let i = n.firstIndex(where: { $0.id == r }) {
+            n[i].text = text; n[i].updated = Date()
+        } else if let i = n.firstIndex(where: { $0.text.lowercased() == text.lowercased() }) {
+            n[i].updated = Date()
+        } else {
+            n.append(Note(id: (n.map(\.id).max() ?? 0) + 1, text: text, updated: Date()))
+            // Full: drop the note that has gone longest without being written or refreshed.
+            while n.count > Self.maxNotes, let old = n.min(by: { $0.updated < $1.updated }) { n.removeAll { $0.id == old.id } }
+        }
+        commit(n)
+        Log.write("memory remember\(replaces.map { " (replaces #\($0))" } ?? ""): \(text)")
+        return "remembered"
+    }
+
+    func forget(_ id: Int) -> String {
+        lock.lock(); defer { lock.unlock() }
+        guard notes.contains(where: { $0.id == id }) else { return "no note #\(id)" }
+        commit(notes.filter { $0.id != id })
+        Log.write("memory forget #\(id)")
+        return "forgot #\(id)"
+    }
+
+    func clear() { lock.lock(); commit([]); lock.unlock(); Log.write("memory cleared") }
+
+    /// The block appended to the system prompt.
+    var promptBlock: String {
+        lock.lock(); let n = notes; lock.unlock()
+        if n.isEmpty { return "What you know about this user: nothing yet." }
+        return "What you know about this user (use it to understand what they mean):\n"
+            + n.map { "#\($0.id) \($0.text)" }.joined(separator: "\n")
+    }
+
+    private func commit(_ n: [Note]) {
+        if let d = try? JSONEncoder().encode(n) {
+            try? d.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        if Thread.isMainThread { notes = n } else { DispatchQueue.main.async { self.notes = n } }  // never sync under the lock
+    }
+}

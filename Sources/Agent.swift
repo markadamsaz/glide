@@ -193,6 +193,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let v = self.voice ?? Voice()
             v.silenceGap = self.settings.speed.silenceGap
             v.onPartial = { [weak self] t in self?.m.set { $0.heard = t } }
+            v.onLevel = { [weak self] l in self?.m.push(level: l) }
             v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true) }
             v.onError = { [weak self] e in self?.m.set { $0.reply = e } }
             self.voice = v
@@ -371,7 +372,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private func requestBody(speed: SpeedMode) -> [String: Any] {
         [
             "model": settings.model,
-            "messages": [["role": "system", "content": Prompt.system]] + history,
+            "messages": [["role": "system", "content": Prompt.system + "\n\n" + Memory.shared.promptBlock]] + history,
             "tools": Prompt.tools,
             "tool_choice": "auto",
             "parallel_tool_calls": true,
@@ -661,6 +662,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             m.set { $0.reply = text }
             speak(text)
             return ("said it", false)
+
+        case "remember":
+            let r = (a["replaces"] as? NSNumber)?.intValue
+            return (Memory.shared.remember(a["note"] as? String ?? "", replaces: r), false)
+
+        case "forget":
+            return (Memory.shared.forget((a["id"] as? NSNumber)?.intValue ?? -1), false)
 
         case "confirm":
             let what = a["action"] as? String ?? "Continue?"

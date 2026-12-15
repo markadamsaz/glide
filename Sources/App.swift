@@ -21,6 +21,7 @@ final class HotKey {
 }
 
 struct SettingsView: View {
+    @ObservedObject var memory = Memory.shared
     @ObservedObject var s = Settings.shared
     @State private var keyStatus = ""
     @State private var keyDraft = ""
@@ -59,13 +60,28 @@ struct SettingsView: View {
                 Toggle("Listen to my voice", isOn: $s.voiceEnabled)
                 Toggle("Speak replies out loud", isOn: $s.speakReplies)
             }
+            Section("Memory – what Glide has learned (\(memory.notes.count)/\(Memory.maxNotes))") {
+                if memory.notes.isEmpty {
+                    Text("Nothing yet. Glide saves a short note when you correct it or explain what you mean.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(memory.notes) { n in
+                    HStack {
+                        Text(n.text).font(.system(size: 12)).textSelection(.enabled)
+                        Spacer()
+                        Button { _ = memory.forget(n.id) } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary).help("Forget this")
+                    }
+                }
+                if !memory.notes.isEmpty { Button("Forget everything", role: .destructive) { memory.clear() } }
+            }
             Section("Controls") {
                 Text("⌃⌥Space start/stop  •  Esc Esc stop  •  move the mouse to take over  •  click the Dock icon to open the bar")
                     .font(.caption)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 520)
+        .frame(width: 520, height: 640)
     }
 
     private func test() {
@@ -157,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func icon() -> NSImage {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"), let img = NSImage(contentsOf: url) { return img }
         let img = NSImage(size: NSSize(width: 512, height: 512))
         img.lockFocus()
         let r = NSRect(x: 40, y: 40, width: 432, height: 432)
