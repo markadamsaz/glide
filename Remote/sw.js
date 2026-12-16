@@ -1,5 +1,5 @@
 // Caches only the app shell so Glide opens instantly and offline. Never caches the screen, the WebSocket or /api.
-const VERSION = 'glide-remote-v4';
+const VERSION = 'glide-remote-v5';
 const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/audio-worklet.js', '/manifest.webmanifest',
   '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png'];
 
@@ -34,13 +34,17 @@ self.addEventListener('fetch', (e) => {
   }
 
   if (url.search || (!SHELL.includes(url.pathname) && !url.pathname.startsWith('/icons/'))) return;
-  // Stale-while-revalidate for the shell.
+  // Network first (so a new version shows up at once), the cached copy only when the Mac doesn't answer.
   e.respondWith((async () => {
-    const cached = await caches.match(url.pathname);
-    const net = fetch(e.request, { cache: 'no-cache' }).then(async (r) => {
-      if (r.ok) { const c = await caches.open(VERSION); c.put(url.pathname, r.clone()); }
-      return r;
-    }).catch(() => null);
-    return cached || (await net) || new Response('', { status: 504 });
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 2500);
+      const r = await fetch(e.request, { signal: ctl.signal, cache: 'no-cache' });
+      clearTimeout(timer);
+      if (r.ok) { const c = await caches.open(VERSION); c.put(url.pathname, r.clone()); return r; }
+      throw new Error('bad status');
+    } catch (_) {
+      return (await caches.match(url.pathname)) || new Response('', { status: 504 });
+    }
   })());
 });

@@ -576,13 +576,58 @@ async function ensureAudio() {
     A.node.port.onmessage = (e) => {
       if (e.data instanceof ArrayBuffer) onPCM(e.data);
       else if (e.data && typeof e.data.level === 'number') {
+        A.lastLevelAt = now();
         A.level = A.level * 0.6 + Math.min(1, e.data.level * 6) * 0.4;
         vadTick();
       }
     };
     A.src.connect(A.node);
+    A.lastLevelAt = now();
+    A.stream.getAudioTracks().forEach((t) => { t.onended = () => diag('mic track ended'); });
   }
+  if (!A.ctx.onstatechange) A.ctx.onstatechange = () => { if (A.ctx.state !== 'running') diag('audio ' + A.ctx.state); };
 }
+
+// Tell the Mac what happened to the mic, so its log shows why the phone stopped hearing.
+function diag(what) { send({ t: 'diag', text: what }); }
+
+// iOS cuts the phone's mic without warning: when Glide talks back, when live speech recognition ends,
+// after Siri, a call or the app going to the background. While the mic is on, check twice a second
+// that sound is still arriving, and bring it back if not, so it really is always listening.
+A.lastLevelAt = 0; A.fixing = false; A.fixes = 0;
+setInterval(async () => {
+  if (!S.micOn || A.fixing || document.hidden || !S.connected) return;
+  const tr = A.stream && A.stream.getAudioTracks()[0];
+  const stalled = now() - A.lastLevelAt > 1200;
+  const dead = !A.ctx || A.ctx.state !== 'running' || !tr || tr.readyState === 'ended' || stalled;
+  if (!dead) { A.fixes = 0; return; }
+  A.fixing = true;
+  // A sentence in progress ends here: what was heard so far still goes to Glide.
+  if (S.rec) endUtterance(A.loudMs > 350 || !!A.srText);
+  const why = !A.ctx ? 'no audio' : A.ctx.state !== 'running' ? 'audio ' + A.ctx.state : !tr || tr.readyState === 'ended' ? 'mic track ended' : 'no sound for 1.2 s';
+  try {
+    if (A.ctx && A.ctx.state !== 'running') await A.ctx.resume();
+    const tr2 = A.stream && A.stream.getAudioTracks()[0];
+    if (!tr2 || tr2.readyState === 'ended' || now() - A.lastLevelAt > 1200) {
+      // Rebuild the mic from scratch.
+      if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
+      try { A.src && A.src.disconnect(); } catch (_) { /* ignore */ }
+      A.stream = null; A.src = null; A.node = null;
+      await ensureAudio();
+    }
+    A.fixes++;
+    diag('mic restarted (' + why + ')');
+  } catch (err) {
+    diag('mic restart failed (' + why + '): ' + (err && err.name));
+    // iOS wants a tap before the mic can come back: say so, and the next tap anywhere turns it on.
+    S.micOn = false; renderMic();
+    setHint('Tap anywhere to keep listening');
+  }
+  A.fixing = false;
+}, 500);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && S.micOn && A.ctx && A.ctx.state !== 'running') A.ctx.resume().catch(() => {});
+});
 
 // Hands-free: the mic stays on until you turn it off. Each time you speak and then pause,
 // that sentence goes to Glide (same Whisper path as before), like the Mac's always-on mic.
@@ -678,6 +723,7 @@ async function micOn(auto) {
     return;
   }
   if (!S.micOn) { releaseMic(); return; }   // turned off again while it was starting
+  A.lastLevelAt = now();
   buzz();
 }
 

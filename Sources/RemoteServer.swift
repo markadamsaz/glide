@@ -263,6 +263,8 @@ final class RemoteServer: ObservableObject {
                 DispatchQueue.main.async { self.agent?.livePartial(text) }
             case "audio_start":
                 c.audio = Data(); c.recording = true; c.audioStartedAt = CFAbsoluteTimeGetCurrent()
+            case "diag":   // the phone reports what happened to its mic
+                Log.write("remote: \(c.deviceName) \((j["text"] as? String ?? "").prefix(120))")
             case "audio_cancel":
                 c.audio = Data(); c.recording = false
             case "audio_end":

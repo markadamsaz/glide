@@ -174,7 +174,7 @@ button:active, .btn:active, .chip:active { transform: scale(0.95); }
   transition: transform .35s var(--spring), filter .4s var(--ease), opacity .4s var(--ease);
 }
 .orb canvas { position: absolute; width: 150px; height: 150px; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; }
-.orb.off { filter: saturate(.5) brightness(1.04); opacity: .85; }
+.orb.off { filter: grayscale(1) brightness(1.06); opacity: .6; }   /* blue = listening, grey = not */
 .orb:active { transform: scale(.92); }
 .orb.on { transform: scale(1.04); }
 
