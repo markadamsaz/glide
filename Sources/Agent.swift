@@ -589,12 +589,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             // Nothing new since the live words it's already acting on: let it carry on uninterrupted.
             return
         }
-        if let seen = sawLive, loopTask != nil, stopNote == nil, Self.wordsAdded(seen, t) <= 2 {
+        if let seen = sawLive, loopTask != nil, stopNote == nil, Self.continues(seen, t) {
             // The step in flight was planned on all but the last word or two ("Go to deleted" → "…items"): let it
             // finish as a whole-sentence step instead of throwing it away (cost 2–3 s a request in the test course).
             // The finished words still reach the model next step, and a correction ("no", "wait") never gets here.
             stepIsPartial = false
-            Log.write("finished words only add \(Self.wordsAdded(seen, t)): the current step carries on")
+            Log.write("finished words continue the sentence (+\(Self.wordsAdded(seen, t))): the current step carries on")
             return
         }
         if loopTask != nil {
@@ -1078,6 +1078,49 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         return markers.contains { newWords.contains($0) } || newWords.hasSuffix(" no")
     }
 
+    /// Live call: the finished words carry on from the live words it already acted on (no "no", "wait",
+    /// "actually"...), so the step in flight stays valid and the new words simply come next.
+    static func continues(_ seen: String, _ now: String) -> Bool {
+        let norm = { (s: String) in s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty } }
+        let a = norm(seen), b = norm(now)
+        guard b.count >= a.count, !a.isEmpty else { return false }
+        // The last live word is often cut off or misheard ("deleted" → "deleted items"): compare all but it.
+        let keep = max(0, a.count - 1)
+        guard Array(b.prefix(keep)) == Array(a.prefix(keep)) else { return false }
+        let added = " " + b.dropFirst(keep).joined(separator: " ") + " "
+        let markers = [" no ", " not ", " sorry ", " actually ", " wait ", " instead ", " i meant ", " i mean ", " scratch that ", " never mind ", " cancel ", " stop ", " undo "]
+        return !markers.contains { added.contains($0) }
+    }
+
+    /// The thing to click was already named in what the user said ("…the Email List button…").
+    static func targetSaid(_ target: String, in heard: String) -> Bool {
+        let skip: Set<String> = ["the", "button", "link", "tab", "icon", "row", "card", "for", "and", "checkbox", "field", "menu", "item"]
+        let words = target.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 3 && !skip.contains($0) }
+        guard !words.isEmpty else { return false }
+        let h = heard.lowercased()
+        return words.allSatisfy { h.contains($0) || ($0.count >= 5 && h.contains(String($0.prefix($0.count - 1)))) }
+    }
+
+    /// Text to type was said in full and more words came after it, so they've moved on ("search Verizon and open
+    /// it" may type "Verizon"; "type holiday ice" waits: "…melt special" may follow).
+    static func textFinished(_ text: String, in heard: String) -> Bool {
+        let norm = { (s: String) in s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty } }
+        let t = norm(text), h = norm(heard)
+        guard !t.isEmpty, t.count <= h.count - 1 else { return false }
+        for i in 0...(h.count - t.count) where Array(h[i..<(i + t.count)]) == t {
+            if h.count - (i + t.count) >= 1 { return true }
+        }
+        return false
+    }
+
+    /// Shortcuts that only move around (new tab, address bar, find, arrows, Tab, Esc): fine mid-sentence. Return,
+    /// delete and closing or quitting wait for the finished words.
+    static func safeLiveKey(_ keys: String) -> Bool {
+        let k = Guardrails.canonicalKeys(keys)
+        return ["cmd+t", "cmd+l", "cmd+f", "tab", "shift+tab", "escape", "esc", "up", "down", "left", "right", "pageup", "pagedown",
+                "cmd+1", "cmd+2", "cmd+3", "cmd+4", "cmd+5", "cmd+6", "cmd+7", "cmd+8", "cmd+9", "ctrl+tab", "ctrl+shift+tab"].contains(k)
+    }
+
     func execute(_ call: ToolCall) -> (result: String, finished: Bool) {
         if ["open_app", "open_url", "click", "type", "key"].contains(call.name), correctedSinceSeen() {
             batchAbort = true
@@ -1087,10 +1130,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         // While they're still talking, clicks on a listed element and scrolling may start (like Skydive): the
         // accessibility tree confirms what the element is, and Send/Delete/Save-type clicks are still held below.
         // Typing, keys, drags and clicks by raw position wait for the whole sentence: half a sentence is a guess.
+        let heard = liveDelivered ?? ""
         let partialOK = call.name == "scroll" || (call.name == "click" && call.args["element"] != nil)
+            || (call.name == "click" && Self.targetSaid(call.args["target"] as? String ?? "", in: heard))
+            || (call.name == "type" && Self.textFinished(call.args["text"] as? String ?? "", in: heard))
+            || (call.name == "key" && Self.safeLiveKey(call.args["keys"] as? String ?? ""))
         if stepIsPartial, ["click", "type", "key", "drag", "scroll", "move"].contains(call.name), !partialOK {
             Log.write("held mid-sentence: \(call.name) (the user is still speaking)")
-            return ("NOT done: the user is still speaking. While they talk you may open apps or sites they named (open_app/open_url), scroll, click a listed element by its `element` id, or start `dictate`. Typing, keys and clicks by position wait until they finish; their finished words come next.", true)
+            return ("NOT done yet: the user is still speaking and their words don't settle this yet. Click what they have named, type words only once more words came after them, and wait for the rest; their next words come in a moment.", true)
         }
         let a = call.args
         let speed = settings.speed
@@ -1224,9 +1271,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 Input.key("escape")
                 usleep(120_000)
                 Log.write("   a pop-up covered the click spot: pressed Esc to close it first")
-                if ax.coveredByPopup(p, pid: expectedPID) {
-                    return ("NOT clicked: a pop-up (suggestions, autofill or a tooltip) still covers that spot. Look at the screen and close it first.", false)
-                }
+                // Still there: click anyway (never block a click on a guess).
             }
             avoidHUD(p)
             overlay.ripple(at: p)

@@ -58,13 +58,20 @@ final class AXScanner {
         }
 
         let deadline = CFAbsoluteTimeGetCurrent() + budget
+        // The web page first, Chrome's own tabs/toolbar/bookmarks after: on a busy page the time ran out after ~100
+        // controls of browser chrome and the page's own icons were never listed (it then guessed pixels and missed).
         var queue = roots[...]
+        var webQueue: [AXUIElement] = [], webHead = 0
         var out: [UIElementInfo] = []
         var truncated = false
         var visited = 0
         var pageURL: String?
         var dialogs: [CGRect] = []   // a web page's open dialog (role="dialog"): everything behind it is unreachable
-        while let el = queue.popFirst() {
+        while true {
+            let el: AXUIElement, inWeb: Bool
+            if webHead < webQueue.count { el = webQueue[webHead]; webHead += 1; inWeb = true }
+            else if let q = queue.popFirst() { el = q; inWeb = false }
+            else { break }
             if CFAbsoluteTimeGetCurrent() > deadline || out.count >= maxCount || visited > 4000 { truncated = true; break }
             visited += 1
             var values: CFArray?
@@ -77,7 +84,9 @@ final class AXScanner {
                     if CFGetTypeID(u) == CFURLGetTypeID() { pageURL = (u as! URL).absoluteString } else if let s = u as? String { pageURL = s }
                 }
             }
-            if let kids = Self.elements(v[7]) { queue.append(contentsOf: kids) }
+            if let kids = Self.elements(v[7]) {
+                if inWeb || role == "AXWebArea" { webQueue.append(contentsOf: kids) } else { queue.append(contentsOf: kids) }
+            }
             if let sub = v[8] as? String, sub == "AXApplicationDialog" || sub == "AXApplicationAlertDialog",
                let f = Self.frame(pos: v[5], size: v[6]), f.width >= 120, f.height >= 60,
                f.contains(CGPoint(x: visible.midX, y: visible.midY)) || f.contains(CGPoint(x: visible.midX, y: visible.midY - visible.height * 0.15)) {
@@ -104,24 +113,28 @@ final class AXScanner {
         return Scan(app: front.localizedName ?? "?", window: windowTitle, elements: out, truncated: truncated, roots: roots.count, visited: visited, url: pageURL)
     }
 
-    /// A pop-up of the app itself (Chrome's autofill list, a tooltip, a suggestion menu) lies over `p`, on top of the
-    /// window the click is meant for. Clicking would pick from the pop-up instead (test course: an autofill list
-    /// hid the Add button and every click chose a suggestion).
+    /// A small pop-up window of the app itself (Chrome's autofill list, a suggestion menu) lies over `p`, on top of
+    /// the window the click is meant for (test course: an autofill list hid the Add button and every click chose a
+    /// suggestion). Judged from the windows on screen, not the accessibility tree: the tree's idea of "the focused
+    /// window" was wrong in a real Chrome with extensions and blocked every click.
     func coveredByPopup(_ p: CGPoint, pid: pid_t) -> Bool {
-        guard pid > 0 else { return false }
-        var el: AXUIElement?
-        let sys = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sys, 0.05)
-        guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &el) == .success, let el else { return false }
-        var hitPid: pid_t = 0
-        AXUIElementGetPid(el, &hitPid)
-        guard hitPid == pid else { return false }   // another app (or Glide's own bar) is handled elsewhere
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.05)
-        guard let hitWin: AXUIElement = copy(el, "AXWindow"), let main: AXUIElement = copy(app, "AXFocusedWindow") else { return false }
-        if CFEqual(hitWin, main) { return false }
-        let sub: String = copy(hitWin, "AXSubrole") ?? ""
-        return sub != "AXStandardWindow" && sub != "AXDialog"   // a real second window isn't a pop-up
+        guard pid > 0, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
+        func rect(_ w: [String: Any]) -> CGRect? {
+            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+            return CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+        }
+        // Front to back: the first visible window under the point, and the app's big window under it.
+        var top: (r: CGRect, pid: pid_t)?
+        var main: CGRect?
+        for w in list {
+            guard (w[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0.05, let r = rect(w), r.contains(p),
+                  let owner = w[kCGWindowOwnerPID as String] as? pid_t else { continue }
+            if top == nil { top = (r, owner); continue }
+            if owner == pid, (w[kCGWindowLayer as String] as? Int ?? 0) == 0, r.width * r.height > 200_000 { main = r; break }
+        }
+        guard let top, top.pid == pid, let main, top.r != main else { return false }
+        // A pop-up list is small and sits inside the window it belongs to.
+        return top.r.width * top.r.height < main.width * main.height * 0.25 && top.r.height < 500 && main.insetBy(dx: -40, dy: -40).contains(top.r)
     }
 
     /// While a dropdown's menu is open: find the item that best matches `want`. Returns its title and how many rows to
