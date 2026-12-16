@@ -952,10 +952,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         Input.glideSpeed = settings.mouseSpeed
         let glide = -1.0 // distance-based, always visible
         func num(_ k: String) -> CGFloat? {
-            if let d = a[k] as? Double { return CGFloat(d) }
-            if let i = a[k] as? Int { return CGFloat(i) }
-            if let s = a[k] as? String, let d = Double(s) { return CGFloat(d) }
-            return nil
+            var raw: Double?
+            if let x = a[k] as? Double { raw = x }
+            else if let i = a[k] as? Int { raw = Double(i) }
+            else if let s = a[k] as? String { raw = Double(s) }
+            // "nan", "inf" or 1e300 from the model would trap in the Int(...) conversions below: treat it as missing.
+            guard let v = raw, v.isFinite, abs(v) <= 1_000_000 else { return nil }
+            return CGFloat(v)
         }
         func point(_ xk: String = "x", _ yk: String = "y") -> CGPoint? {
             guard let x = num(xk), let y = num(yk) else { return nil }
