@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>New Lead · Brightline CRM</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px -apple-system,Segoe UI,sans-serif;background:#f6f7f9;color:#1d2330}
+header{background:#fff;border-bottom:1px solid #e3e6ea;padding:14px 28px;font-weight:600;font-size:16px}
+.card{max-width:640px;margin:28px auto;background:#fff;border:1px solid #e3e6ea;border-radius:12px;padding:24px 28px}
+h1{margin:0 0 18px;font-size:22px}label{display:block;font-weight:600;margin:14px 0 6px}
+input,textarea{width:100%;border:1px solid #cfd5dc;border-radius:8px;padding:10px 12px;font:inherit}textarea{height:80px}
+.row{display:flex;gap:16px}.row>div{flex:1}.actions{display:flex;gap:10px;justify-content:flex-end;margin-top:22px}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid #cfd5dc;background:#fff;padding:10px 16px}.primary{background:#2563eb;color:#fff;border-color:#2563eb}
+.ok{display:none;background:#e7f6ee;color:#17663a;border-radius:8px;padding:10px 12px;margin-top:14px}
+</style></head>
+<body data-app="lead">
+<header>Brightline CRM › Leads › New</header>
+<div class="card">
+  <h1>New Lead</h1>
+  <div class="row"><div><label for="name">Full name</label><input id="name"></div><div><label for="company">Company</label><input id="company"></div></div>
+  <div class="row"><div><label for="email">Email</label><input id="email" type="email"></div><div><label for="phone">Phone</label><input id="phone"></div></div>
+  <label for="notes">Notes</label><textarea id="notes"></textarea>
+  <div class="actions"><button id="cancel">Cancel</button><button class="primary" id="save">Save Lead</button></div>
+  <div class="ok" id="ok">Lead saved.</div>
+</div>
+<script src="common.js"></script>
+<script>
+const F = ['name', 'company', 'email', 'phone', 'notes'];
+const vals = () => Object.fromEntries(F.map(f => [f, $('#' + f).value]));
+if (PARAMS.get('prefill')) { $('#name').value = 'Jordan Reed'; $('#company').value = 'Sunrise Car Wash'; $('#email').value = 'jordan@sunrisewash.com'; $('#phone').value = '480 555 0000'; }
+F.forEach(f => $('#' + f).oninput = () => snap(vals()));
+$('#save').onclick = () => { ev('lead_saved', vals()); $('#ok').style.display = 'block'; };
+$('#cancel').onclick = () => { ev('lead_cancelled', {}); F.forEach(f => $('#' + f).value = ''); snap(vals()); };
+snap(vals());
+</script>
+</body></html>

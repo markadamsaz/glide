@@ -36,6 +36,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         set { flagLock.lock(); _stepIsPartial = newValue; flagLock.unlock() }
     }
     private var loopTask: Task<Void, Never>?
+    /// The step running now was planned while the user was still talking (stays true if they finish mid-step).
+    private var stepPlannedPartial: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _stepPlannedPartial }
+        set { flagLock.lock(); _stepPlannedPartial = newValue; flagLock.unlock() }
+    }
+    private var _stepPlannedPartial = false
+    /// Text was typed since the last click: a "Reply" button now sends it (with nothing typed, Reply only opens a draft).
+    private var typedSinceClick = false
     private var loopGen = 0                      // counts loops started, so a finished old loop can tell it is old (main thread)
     private var streamTask: Task<Void, Error>?
     private let flagLock = NSLock()
@@ -283,8 +291,22 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 m.set { $0.state = .error; $0.reply = "Glide needs Screen Recording permission to see your screen. Turn it on in System Settings ▸ Privacy & Security, then restart Glide." }
             }
         }
-        if settings.voiceEnabled { startVoice() } else { m.set { $0.micOn = false } }
+        if settings.voiceEnabled && !noMic { startVoice() } else { m.set { $0.micOn = false } }
         if m.state != .error { m.set { $0.state = self.settings.voiceEnabled ? .listening : .idle } }
+    }
+
+    /// Test runs (--no-mic): speech comes only from the test inbox, never from the room.
+    var noMic = false
+
+    /// Test runs: a clean slate between tasks without restarting capture. Like a fresh session for the model.
+    func resetForTest() {
+        haltTask()
+        stopNote = nil; heldByStop = false
+        history = []; requests = []; inbox = []
+        sendAllowance = 0; commitAllowance = 0; approvedUntil = 0
+        ActionRunner.queue.async { self.drawings.removeAll() }
+        m.set { $0.reply = ""; $0.heard = ""; $0.activity = ""; $0.state = .idle; $0.confirmText = nil }
+        Log.write("test reset")
     }
 
     /// Stops what Glide is doing right now but keeps listening.
@@ -517,6 +539,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             // Nothing new since the live words it's already acting on: let it carry on uninterrupted.
             return
         }
+        if let seen = sawLive, loopTask != nil, stopNote == nil, Self.wordsAdded(seen, t) <= 2 {
+            // The step in flight was planned on all but the last word or two ("Go to deleted" → "…items"): let it
+            // finish as a whole-sentence step instead of throwing it away (cost 2–3 s a request in the test course).
+            // The finished words still reach the model next step, and a correction ("no", "wait") never gets here.
+            stepIsPartial = false
+            Log.write("finished words only add \(Self.wordsAdded(seen, t)): the current step carries on")
+            return
+        }
         if loopTask != nil {
             // New words while working: drop whatever the model was about to do and re-plan with them.
             interrupt = true
@@ -557,6 +587,16 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         livePending = t
         Log.write("user (still speaking): \(t)")
         if loopTask == nil { startLoop() }
+    }
+
+    /// How many words `final` adds after `seen`, or 99 when it doesn't start with the same words.
+    static func wordsAdded(_ seen: String, _ final: String) -> Int {
+        func n(_ s: String) -> [String] {
+            s.lowercased().split(whereSeparator: { $0.isWhitespace }).map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }
+        }
+        let a = n(seen), b = n(final)
+        guard b.count >= a.count, Array(b.prefix(a.count)) == a else { return 99 }
+        return b.count - a.count
     }
 
     static func sameWords(_ a: String, _ b: String) -> Bool {
@@ -623,6 +663,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             }
             if steps == 0 && newWords.isEmpty && live == nil { return }
             stepIsPartial = stillTalking
+            stepPlannedPartial = stillTalking
             let speed = settings.speed
 
             // 1. Look.
@@ -1028,14 +1069,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 Log.write("GUARD refused click “\(label ?? "")”: \(why)")
                 return ("NOT clicked: \(why)", false)
             }
-            if let l = label, l.count <= 30, l.range(of: #"^\W*(send|send now|send message|reply|post|tweet)\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+            let sendWords = typedSinceClick ? #"^\W*(send|send now|send message|reply|post|tweet)\W*$"# : #"^\W*(send|send now|send message|post|tweet)\W*$"#
+            if let l = label, l.count <= 30, l.range(of: sendWords, options: [.regularExpression, .caseInsensitive]) != nil,
                sendAllowance <= 0 {
                 // A Send button sends just like Return: only after the user says "send".
                 sendHolds += 1
                 Log.write("GUARD held Send click “\(l)”: the user hasn't said to send")
                 return ("NOT clicked: \"\(l)\" sends the message, and the user hasn't said to send. Leave it and wait for them to say \"send\".", true)
             }
-            if let l = label, l.range(of: #"^\W*(send|send now|send message|reply|post|tweet)\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil, sendAllowance > 0, !stepIsPartial {
+            if let l = label, l.range(of: sendWords, options: [.regularExpression, .caseInsensitive]) != nil, sendAllowance > 0, !stepIsPartial {
                 if !askConfirm("Send it?") { return ("The user said NO. Do not send it.", true) }
                 sendAllowance -= 1
             } else if isSensitive(label) && !recentlyApproved {
@@ -1104,6 +1146,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 expectedName = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the app"
             }
             let ip = capture.toImage(p)
+            typedSinceClick = false
             return ("clicked \(Int(ip.x)),\(Int(ip.y))\(label.map { " on \"\($0.prefix(40))\"" } ?? "")" + changeNote, false)
 
         case "move":
@@ -1184,6 +1227,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             noteTyped(text, replace: replace)
             let check = Self.verifyTyped(text) // read it back, like Freefall's verify step
             if submitAfter { Input.key("return"); lastTyped = LastTyped() }
+            typedSinceClick = true
             return ("typed \(text.count) characters" + check + held, endAfter)
 
         case "dictate":
@@ -1203,6 +1247,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 Log.write("dictation started after \"\(after)\" with \"\(text)\"")
                 return ("dictating: Glide now types the rest of their words into this field itself as they speak, and fixes words and punctuation when they finish. Don't type any of it yourself. Reply with no more tools now.", true)
             }
+            typedSinceClick = true
             return ("typed \(text.count) characters", false)
 
         case "key":
@@ -1393,7 +1438,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         case "confirm" where stepIsPartial:
             return ("not yet: the user is still speaking. Wait until they finish before asking.", true)
 
-        case "done" where stepIsPartial:
+        case "done" where stepIsPartial || stepPlannedPartial:
+            // While talking the model says `done` to mean "waiting". If the sentence finished during that step, the
+            // `done` still only meant waiting: the finished words come next step (test course: 4 tasks did nothing).
             return ("ignored: the user is still speaking, so the request isn't complete yet. Wait for the rest.", true)
 
         case "confirm":

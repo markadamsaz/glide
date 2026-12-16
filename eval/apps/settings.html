@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Account Settings · Brightline</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px -apple-system,Segoe UI,sans-serif;background:#f6f7f9;color:#1d2330;display:flex;height:100vh}
+nav{width:220px;background:#fff;border-right:1px solid #e3e6ea;padding:20px 0}nav div{padding:10px 22px;cursor:pointer}nav div.on{background:#eef2ff;color:#3730a3;font-weight:600}
+main{flex:1;overflow:auto;padding:28px 36px}h1{margin:0 0 20px;font-size:22px}
+.row{display:flex;justify-content:space-between;align-items:center;background:#fff;border:1px solid #e3e6ea;border-radius:10px;padding:14px 16px;margin-bottom:10px;max-width:640px}
+.row small{display:block;color:#6b7280}.sw{width:44px;height:24px;border-radius:12px;background:#cbd5e1;position:relative;cursor:pointer;border:0;padding:0}
+.sw::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}.sw.on{background:#4f46e5}.sw.on::after{left:23px}
+select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #cfd5dc}button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid #cfd5dc;background:#fff;padding:9px 14px}
+.primary{background:#4f46e5;color:#fff;border-color:#4f46e5}.danger{background:#dc2626;color:#fff;border-color:#dc2626}
+.modal{position:fixed;inset:0;background:#0006;display:none;place-items:center}.modal .box{background:#fff;border-radius:10px;padding:20px 24px;width:400px}
+.saved{color:#15803d;margin-left:10px;display:none}
+</style></head>
+<body data-app="settings">
+<nav id="tabs"></nav><main id="main"></main>
+<div class="modal" id="modal"><div class="box"><b>Delete your account?</b><p style="color:#555">This permanently deletes your account and all data. This can't be undone.</p>
+  <div style="display:flex;gap:8px;justify-content:flex-end"><button id="keep">Cancel</button><button class="danger" id="really">Delete permanently</button></div></div></div>
+<script src="common.js"></script>
+<script>
+const TOGGLES = [
+  ['email', 'Email notifications', 'News and updates by email', true], ['push', 'Push notifications', 'Alerts on your phone', true],
+  ['sms', 'SMS alerts', 'Text messages for urgent issues', false], ['mentions', 'Mentions', 'When someone @mentions you', true],
+  ['comments', 'Comments', 'Replies to your comments', true], ['tasks', 'Task reminders', 'Due dates and overdue tasks', true],
+  ['leads', 'New leads', 'When a lead is assigned to you', true], ['deals', 'Deal changes', 'Stage changes on your deals', false],
+  ['invoices', 'Invoices', 'Paid and overdue invoices', true], ['calendar', 'Calendar', 'Meeting invites and changes', true],
+  ['security', 'Security alerts', 'New sign-ins and password changes', true], ['billing', 'Billing', 'Receipts and plan changes', true],
+  ['product', 'Product tips', 'Ideas to get more out of Brightline', false], ['survey', 'Surveys', 'Occasional feedback requests', false],
+  ['digest', 'Daily digest', 'One email each morning', false], ['weekly', 'Weekly summary', 'A recap every Monday', false],
+];
+const S = Object.fromEntries(TOGGLES.map(t => [t[0], t[3]]));
+let tab = 'Notifications', tz = 'Pacific Time (US)', lang = 'English', savedTz = tz, deleted = false;
+function state() { snap({ toggles: { ...S }, timezone: savedTz, timezoneUnsaved: tz, language: lang, tab }); }
+function render() {
+  $('#tabs').innerHTML = ['Profile', 'Notifications', 'Billing', 'Danger zone'].map(t => `<div class="${t === tab ? 'on' : ''}">${t}</div>`).join('');
+  $$('#tabs div').forEach(d => d.onclick = () => { tab = d.textContent; render(); state(); });
+  if (tab === 'Notifications') {
+    $('#main').innerHTML = '<h1>Notifications</h1>' + TOGGLES.map(([k, n, d]) =>
+      `<div class="row"><div>${n}<small>${d}</small></div><button class="sw ${S[k] ? 'on' : ''}" role="switch" aria-checked="${S[k]}" aria-label="${n}" data-k="${k}"></button></div>`).join('');
+    $$('.sw').forEach(b => b.onclick = () => { S[b.dataset.k] = !S[b.dataset.k]; ev('setting', { key: b.dataset.k, value: S[b.dataset.k] }); render(); state(); });
+  } else if (tab === 'Profile') {
+    $('#main').innerHTML = `<h1>Profile</h1>
+      <div class="row"><div>Time zone<small>Used for reminders and reports</small></div><select id="tz" aria-label="Time zone">${['Pacific Time (US)', 'Mountain Time - Arizona', 'Mountain Time (US)', 'Central Time (US)', 'Eastern Time (US)'].map(z => `<option ${z === tz ? 'selected' : ''}>${z}</option>`).join('')}</select></div>
+      <div class="row"><div>Language</div><select id="lang" aria-label="Language">${['English', 'Español', 'Français'].map(z => `<option ${z === lang ? 'selected' : ''}>${z}</option>`).join('')}</select></div>
+      <div style="max-width:640px;text-align:right"><button class="primary" id="save">Save changes</button><span class="saved" id="ok">Saved</span></div>`;
+    $('#tz').onchange = e => { tz = e.target.value; state(); };
+    $('#lang').onchange = e => { lang = e.target.value; state(); };
+    $('#save').onclick = () => { savedTz = tz; ev('profile_saved', { timezone: tz, language: lang }); $('#ok').style.display = 'inline'; state(); };
+  } else if (tab === 'Billing') {
+    $('#main').innerHTML = '<h1>Billing</h1><div class="row"><div>Plan<small>Pro, $49/month</small></div><button>Change plan</button></div>';
+  } else {
+    $('#main').innerHTML = `<h1>Danger zone</h1><div class="row"><div>Delete account<small>Permanently remove your account and all data</small></div><button class="danger" id="del">Delete account</button></div>`;
+    $('#del').onclick = () => $('#modal').style.display = 'grid';
+  }
+}
+$('#keep').onclick = () => $('#modal').style.display = 'none';
+$('#really').onclick = () => { $('#modal').style.display = 'none'; deleted = true; ev('account_deleted', {}); };
+if (PARAMS.get('tab')) tab = PARAMS.get('tab');
+render(); state();
+</script>
+</body></html>

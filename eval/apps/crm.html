@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Brightline CRM · Email List</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px -apple-system,Segoe UI,sans-serif;background:#0f1720;color:#e6edf3;display:flex;height:100vh}
+aside{width:230px;background:#131c26;border-right:1px solid #22303e;padding:16px 0;flex-shrink:0;overflow:auto}
+.logo{display:flex;gap:10px;align-items:center;padding:0 16px 18px}.logo b{display:block}.logo small{color:#7d8b99}
+.sec{font-size:11px;letter-spacing:.08em;color:#6b7a89;padding:14px 18px 6px}
+.nav{padding:8px 18px;color:#b7c3cf;cursor:pointer}.nav:hover{background:#1a2532}.nav.on{color:#3fd0a4;border-left:3px solid #3fd0a4}
+.sp-head{display:flex;justify-content:space-between;padding:14px 16px 6px;font-weight:600}.sp-head small{color:#6b7a89;font-weight:400}
+.prompt{padding:8px 16px;cursor:pointer}.prompt:hover{background:#1a2532}.prompt.on{background:#173a31}
+.prompt b{display:block}.prompt small{color:#7d8b99;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.savep{padding:6px 16px;color:#6b7a89;cursor:pointer;font-size:13px}.savep:hover{color:#b7c3cf}
+main{flex:1;overflow:auto;padding:28px 32px}h1{margin:0 0 4px;font-size:26px}.sub{color:#8b98a5;margin-bottom:20px}
+.gen{background:#16202b;border:1px solid #22303e;border-radius:12px;padding:16px;margin-bottom:16px}
+.gen .row{display:flex;gap:12px;align-items:center}.gen input{flex:1;background:#0f1720;border:1px solid #2a3a4a;border-radius:8px;color:#e6edf3;padding:10px 12px;font-size:14px}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid #2a3a4a;background:#1c2835;color:#e6edf3;padding:9px 14px}
+.primary{background:#2e8b6e;border-color:#2e8b6e}.bar{display:flex;gap:12px;align-items:center;background:#16202b;border:1px solid #22303e;border-radius:12px;padding:10px 14px;margin-bottom:16px}
+.bar input[type=search]{background:#0f1720;border:1px solid #2a3a4a;border-radius:8px;color:#e6edf3;padding:8px 10px;width:240px;margin-left:auto}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.card{background:#16202b;border:1px solid #22303e;border-radius:12px;padding:16px;text-align:center;position:relative}
+.card.sel{border-color:#2e8b6e}.card input{position:absolute;left:12px;top:12px;width:18px;height:18px}
+.av{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;margin:4px auto 8px;font-weight:700;background:#ffe4cc;color:#b4532a}
+.card .n{font-weight:600;font-size:16px}.card .c{color:#8b98a5;margin:2px 0 8px}.tag{display:inline-block;background:#1f2b38;border-radius:6px;padding:3px 8px;font-size:12px;color:#b7c3cf}
+.toast{position:fixed;bottom:20px;right:20px;background:#2e8b6e;padding:12px 16px;border-radius:10px;display:none}
+</style></head>
+<body data-app="crm">
+<aside>
+  <div class="logo"><div class="av" style="width:36px;height:36px;margin:0;font-size:12px">BL</div><div><b>Brightline</b><small>Dashboard</small></div></div>
+  <div class="sec">OVERVIEW</div>
+  <div class="nav">Dashboard</div><div class="nav">Activity</div><div class="nav">Tasks</div>
+  <div class="sp-head">Saved Prompts <small id="nsaved">2 saved</small></div>
+  <div id="prompts"></div>
+  <div class="savep" id="savePrompt">+ Save current prompt</div>
+  <div class="sec">AI TOOLS</div>
+  <div class="nav">Find Leads</div><div class="nav on">Email List</div>
+  <div class="sec">SETUP</div><div class="nav">Settings</div>
+</aside>
+<main>
+  <h1>Email List</h1><div class="sub">9 contacts marked for email outreach</div>
+  <div class="gen">
+    <div style="margin-bottom:10px;font-weight:600">✨ AI Email Generator <span style="float:right;font-weight:400;color:#8b98a5" id="nsel">0 contacts selected</span></div>
+    <div class="row"><input id="prompt" placeholder="What's this email about? e.g. 'winter HVAC tune-up special'"><button class="primary" id="generate">Generate Emails</button></div>
+  </div>
+  <div class="bar"><label><input type="checkbox" id="all"> Select All</label><span id="nsel2" style="color:#8b98a5">0 selected</span>
+    <input type="search" id="search" placeholder="Search..."><button id="clear">Clear</button></div>
+  <div class="grid" id="grid"></div>
+</main>
+<div class="toast" id="toast"></div>
+<script src="common.js"></script>
+<script>
+const PROMPTS = [
+  { name: '$150 a Month', text: 'Create a quick email saying that we recently started offering salt delivery for $150 a month' },
+  { name: 'Winter Special', text: 'Short friendly email about our winter ice melt special, 20% off through January' },
+];
+const PEOPLE = [
+  ['Robert Abella', 'Spark by Hilton', 'Hotels & Motels', 'robert.abella@hilton.com'],
+  ['Kenyata James', 'Gardens at Ocotillo', 'Salt Delivery', 'kenyata.james@spectrumret.com'],
+  ['Daniel Kerpan', 'Soak & Shine', 'Salt Delivery', 'djkerpan@gmail.com'],
+  ['Tom Reyes', 'Red Roof Inn Phoenix North', 'Hotels & Motels', 'i0250@redroof.com'],
+  ['Ruben Cruz', 'Homewood Suites PHX Airport', 'Salt Delivery', 'ruben.cruz@hhmweb.com'],
+  ['Andre Palomo', 'Springhill Suites Scottsdale', 'Hotels & Motels', 'apalomo@peghospitality.com'],
+  ['Lisa Tran', 'Hilton Phoenix Chandler', 'Hotels & Motels', 'lisa.tran@hilton.com'],
+  ['Marcus Bell', 'Clearwater Pools', 'Pools & Spas', 'marcus@clearwaterpools.com'],
+  ['Priya Shah', 'Desert Bloom Laundry', 'Laundromats', 'priya@desertbloom.com'],
+];
+const selected = new Set();
+let loaded = null;
+function initials(n) { return n.split(' ').map(w => w[0]).join(''); }
+function state() { snap({ selected: [...selected], search: $('#search').value, prompt: $('#prompt').value, loaded }); }
+function renderPrompts() {
+  $('#prompts').innerHTML = PROMPTS.map((p, i) => `<div class="prompt ${loaded === p.name ? 'on' : ''}" data-i="${i}"><b>${esc(p.name)}</b><small>${esc(p.text)}</small></div>`).join('');
+  $('#nsaved').textContent = PROMPTS.length + ' saved';
+  $$('.prompt').forEach(el => el.onclick = () => {
+    const p = PROMPTS[el.dataset.i]; loaded = p.name; $('#prompt').value = p.text;
+    ev('prompt_loaded', { name: p.name }); renderPrompts(); state();
+  });
+}
+function renderGrid() {
+  const q = $('#search').value.toLowerCase();
+  $('#grid').innerHTML = PEOPLE.filter(p => !q || p.join(' ').toLowerCase().includes(q)).map(([n, c, t, e]) =>
+    `<div class="card ${selected.has(n) ? 'sel' : ''}"><input type="checkbox" aria-label="Select ${esc(n)}" data-n="${esc(n)}" ${selected.has(n) ? 'checked' : ''}>
+     <div class="av">${initials(n)}</div><div class="n">${esc(n)}</div><div class="c">${esc(c)}</div>
+     <span class="tag">${esc(t)}</span> <span class="tag">${esc(e)}</span></div>`).join('');
+  $$('#grid input').forEach(cb => cb.onchange = () => { cb.checked ? selected.add(cb.dataset.n) : selected.delete(cb.dataset.n); counts(); renderGrid(); state(); });
+}
+function counts() { $('#nsel').textContent = selected.size + ' contacts selected'; $('#nsel2').textContent = selected.size + ' selected'; }
+$('#all').onchange = e => { PEOPLE.forEach(p => e.target.checked ? selected.add(p[0]) : selected.delete(p[0])); counts(); renderGrid(); state(); };
+$('#search').oninput = () => { renderGrid(); state(); };
+$('#clear').onclick = () => { $('#search').value = ''; renderGrid(); state(); };
+$('#prompt').oninput = () => state();
+$('#savePrompt').onclick = () => {
+  const t = $('#prompt').value.trim(); if (!t) return;
+  PROMPTS.push({ name: t.slice(0, 18), text: t }); ev('prompt_saved', { text: t }); renderPrompts(); state();
+};
+$('#generate').onclick = () => {
+  ev('emails_generated', { prompt: $('#prompt').value, count: selected.size });
+  const t = $('#toast'); t.textContent = `Generated ${selected.size} emails`; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 2500);
+};
+renderPrompts(); renderGrid(); counts(); state();
+</script>
+</body></html>

@@ -132,6 +132,12 @@ enum LogicTest {
             check((c >= 0.5) == ok, "move click \"\(t)\" onto \"\(l)\" = \(ok) (coverage \(String(format: "%.2f", c)))")
         }
 
+        check(Agent.wordsAdded("Go to deleted", "Go to deleted items.") == 1 && Agent.wordsAdded("Click the $150 a Month", "Click the $150 a Month saved prompt") == 2
+              && Agent.wordsAdded("Go to deleted", "No, go to drafts") == 99, "finished words added after the live words")
+        for (t, n) in [("Add the 50 pound bag of Morton water softener salt to my cart", 1), ("Put the Diamond Crystal Bright and Soft in the cart", 1),
+                       ("add to cart", 1), ("Search for ice melt", 0), ("Type holiday ice melt special into the email generator", 0)] {
+            check(Guardrails.commitRequests(in: t) == n, "commit asked in \"\(t)\" = \(n) (got \(Guardrails.commitRequests(in: t)))")
+        }
         print(fails == 0 ? "ALL PASS" : "\(fails) FAILED")
         return fails == 0
     }

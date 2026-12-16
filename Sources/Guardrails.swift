@@ -37,7 +37,7 @@ enum Guardrails {
 
     /// Words in what the user said that ask for a commit ("save it", "create the lead", "add a contact", "I'm done").
     static let commitVerbs = try! NSRegularExpression(pattern:
-        #"\b(save|saving|submit|create|done|finish|finished|that's it|that's all|go ahead|update it|apply|book|schedule|register|publish|post it|confirm|add (a |an |new |another |the new )?(lead|contact|customer|task|event|item|row|record|entry|appointment|deal|job|account|it|him|her|them|this|that)|add lead)\b"#,
+        #"\b(save|saving|submit|create|done|finish|finished|that's it|that's all|go ahead|update it|apply|book|schedule|register|publish|post it|confirm|add (a |an |new |another |the new )?(lead|contact|customer|task|event|item|row|record|entry|appointment|deal|job|account|it|him|her|them|this|that)|add lead|add to (my |the )?(cart|basket|bag|order)|(add|put|throw|drop)\b[^.!?]{0,60}?\b(to|in|into) (my |the |your )?(cart|basket|bag|list|order|playlist|calendar))\b"#,
         options: [.caseInsensitive])
 
     private static let sendVerbs = try! NSRegularExpression(pattern: #"\b(send|submit|post|hit enter|press enter|press return|hit return)\b"#, options: [.caseInsensitive])

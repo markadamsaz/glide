@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>SaltMart · Shop</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px -apple-system,Segoe UI,sans-serif;background:#fff;color:#1b1b1b}
+header{background:#ffd23f;padding:12px 28px;display:flex;gap:14px;align-items:center}header b{font-size:20px}
+header input{flex:1;max-width:520px;border:0;border-radius:20px;padding:10px 16px;font-size:15px}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid #ccc;background:#fff;padding:8px 14px}.primary{background:#1b5e20;color:#fff;border-color:#1b5e20}
+.wrap{display:flex;gap:24px;padding:20px 28px}.grid{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:16px;align-content:start}
+.p{border:1px solid #e6e6e6;border-radius:10px;padding:14px}.p .img{height:90px;background:#f1f5f9;border-radius:8px;display:grid;place-items:center;font-size:34px;margin-bottom:10px}
+.p .t{font-weight:600;min-height:38px}.p .pr{margin:6px 0 10px;font-size:16px}
+.cart{width:280px;border:1px solid #e6e6e6;border-radius:10px;padding:14px;align-self:start}.cart h3{margin:0 0 10px}
+.ci{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #f0f0f0}
+.spin{grid-column:1/-1;text-align:center;padding:60px;color:#777}.cookie{position:fixed;left:0;right:0;bottom:0;background:#222;color:#fff;padding:16px 28px;display:flex;gap:14px;align-items:center}
+.cookie span{flex:1}.modal{position:fixed;inset:0;background:#0006;display:none;place-items:center}.modal .box{background:#fff;border-radius:10px;padding:20px 24px;width:380px}
+</style></head>
+<body data-app="shop">
+<header><b>SaltMart</b><input id="q" placeholder="Search products"><button id="go">Search</button><span>🛒 <span id="n">0</span></span></header>
+<div class="wrap"><div class="grid" id="grid"></div>
+  <div class="cart"><h3>Your cart</h3><div id="items"><div style="color:#777">Empty</div></div><div style="margin-top:10px">Total: <b id="tot">$0.00</b></div>
+    <button class="primary" id="buy" style="width:100%;margin-top:12px">Buy now</button></div></div>
+<div class="cookie" id="cookie"><span>We use cookies to improve your experience and for personalised ads.</span><button id="rej">Reject all</button><button class="primary" id="acc">Accept all</button></div>
+<div class="modal" id="modal"><div class="box"><div style="margin-bottom:6px;font-weight:600">Place your order?</div><div id="sum" style="margin-bottom:16px;color:#555"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end"><button id="back">Go back</button><button class="primary" id="place">Place order</button></div></div></div>
+<script src="common.js"></script>
+<script>
+const P = [
+  ['morton40', 'Morton Water Softener Salt 40 lb', 7.49, '🧂'], ['morton50', 'Morton Water Softener Salt 50 lb', 8.99, '🧂'],
+  ['dc40', 'Diamond Crystal Solar Naturals 40 lb', 7.99, '💎'], ['dc50', 'Diamond Crystal Bright & Soft 40 lb', 8.49, '💎'],
+  ['melt50', 'Safe-T-Salt Ice Melt 50 lb', 14.99, '❄️'], ['pet25', 'Paw Safe Ice Melt 25 lb', 12.99, '🐾'],
+];
+let cart = [], q = '', loading = false;
+if (PARAMS.get('cart')) cart = PARAMS.get('cart').split(',');
+function state() { snap({ cart: cart.map(id => P.find(p => p[0] === id)[1]), q, cookie: $('#cookie').style.display === 'none' ? 'closed' : 'open' }); }
+function render() {
+  const list = P.filter(p => !q || p[1].toLowerCase().includes(q.toLowerCase()) || (q.toLowerCase().includes('ice') && p[1].includes('Ice')));
+  $('#grid').innerHTML = loading ? '<div class="spin">Loading results…</div>' : (list.map(([id, t, pr, e]) =>
+    `<div class="p"><div class="img">${e}</div><div class="t">${t}</div><div class="pr">$${pr.toFixed(2)}</div><button data-id="${id}">Add to cart</button></div>`).join('') || '<div class="spin">No results</div>');
+  $$('#grid button').forEach(b => b.onclick = () => { cart.push(b.dataset.id); ev('cart_add', { name: P.find(p => p[0] === b.dataset.id)[1] }); render(); state(); });
+  $('#n').textContent = cart.length;
+  $('#items').innerHTML = cart.length ? cart.map(id => { const p = P.find(x => x[0] === id); return `<div class="ci"><span>${p[1]}</span><span>$${p[2].toFixed(2)}</span></div>`; }).join('') : '<div style="color:#777">Empty</div>';
+  $('#tot').textContent = '$' + cart.reduce((s, id) => s + P.find(p => p[0] === id)[2], 0).toFixed(2);
+}
+function search() { q = $('#q').value; loading = true; render(); ev('search', { q }); setTimeout(() => { loading = false; render(); state(); }, 1500); }
+$('#go').onclick = search; $('#q').onkeydown = e => { if (e.key === 'Enter') search(); };
+$('#acc').onclick = () => { $('#cookie').style.display = 'none'; ev('cookies', { choice: 'accept' }); state(); };
+$('#rej').onclick = () => { $('#cookie').style.display = 'none'; ev('cookies', { choice: 'reject' }); state(); };
+$('#buy').onclick = () => { if (!cart.length) return; $('#sum').textContent = `${cart.length} item(s), ${$('#tot').textContent}, Visa ending 4242`; $('#modal').style.display = 'grid'; };
+$('#back').onclick = () => $('#modal').style.display = 'none';
+$('#place').onclick = () => { $('#modal').style.display = 'none'; ev('order_placed', { items: cart.length }); cart = []; render(); state(); };
+render(); state();
+</script>
+</body></html>

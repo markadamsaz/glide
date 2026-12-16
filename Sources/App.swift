@@ -204,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startDevInbox() {
         let url = Settings.supportDir.appendingPathComponent("inbox.txt")
         Log.write("dev inbox on: \(url.path)")
+        agent.noMic = CommandLine.arguments.contains("--no-mic")
         devTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
             try? FileManager.default.removeItem(at: url)
@@ -213,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Test lines: "~words" = live words while still talking, "!words" = finished spoken request.
             for line in t.split(separator: "\n").map(String.init) {
                 if line == "#stop" { self.agent.haltTask(hold: true) }   // the phone's Stop button
+                else if line == "#reset" { self.agent.resetForTest() }   // test runner: next task starts clean
                 else if line.hasPrefix("~") { self.agent.livePartial(String(line.dropFirst())) }
                 else if line.hasPrefix("!") { self.agent.userInput(String(line.dropFirst()), spoken: true) }
                 else { self.agent.userInput(line, spoken: false) }
