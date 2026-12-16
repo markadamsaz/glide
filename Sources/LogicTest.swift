@@ -160,6 +160,8 @@ enum LogicTest {
         check(Agent.safeLiveKey("cmd+t") && !Agent.safeLiveKey("return") && !Agent.safeLiveKey("cmd+w"), "only harmless keys go mid-sentence")
         check(!Agent.namedByName("open the email from verizon", "Mail") && !Agent.namedByName("check my calendar for friday", "calendar.google.com")
               && !Agent.namedByName("add a lead for joe", "Calendar"), "a kind of thing doesn't name an app (look on screen first)")
+        check(Agent.namedByName("open textedit and make a new document", "TextEdit") && Agent.namedByName("open finder", "Finder")
+              && !Agent.namedByName("check my email", "Mail"), "app-only names (TextEdit, Finder) count as named")
         check(Agent.namedByName("go to my mail app", "Mail") && Agent.namedByName("open outlook", "Microsoft Outlook")
               && Agent.namedByName("check google calendar", "calendar.google.com") && Agent.namedByName("open apple mail", "Mail"), "naming the app opens it")
         check(!Agent.namedIn("open the email from verizon", "Mail"), "\"email\" doesn't name the Mail app")

@@ -371,7 +371,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func setPhoneMic(_ on: Bool) {
         phoneMicOn = on
         voice?.heldOff = on
-        Log.write("phone mic \(on ? "on: Mac mic paused" : (settings.macMicAllowed ? "off: Mac mic listening" : "off: Mac mic stays off (Settings)"))")
+        Log.write("phone mic \(on ? "on: Mac mic paused" : (!settings.macMicAllowed ? "off: Mac mic stays off (Settings)" : voice?.running == true ? "off: Mac mic listening" : "off: Mac mic stays off (turned off)"))")
         if on { resume("phone mic turned on") }
     }
 
@@ -1195,10 +1195,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         func act(_ label: String) { m.set { $0.state = .acting; $0.activity = label } }
         func avoidHUD(_ p: CGPoint) { if hud.globalFrame.insetBy(dx: -6, dy: -6).contains(p) { hud.setClickThrough(true); usleep(20_000) } }
         /// Glide's own cursor flies there, rings, and the click happens (your pointer is only borrowed for that instant).
-        func pointAndClick(_ p: CGPoint, button: CGMouseButton = .left, count: Int = 1, flags: CGEventFlags = []) {
+        @discardableResult
+        func pointAndClick(_ p: CGPoint, button: CGMouseButton = .left, count: Int = 1, flags: CGEventFlags = []) -> Bool {
             overlay.flyCursor(to: p)
+            // Stop pressed while the cursor was flying there: don't press.
+            if interrupt { return false }
             overlay.clickRing(at: p)
             Input.click(at: p, button: button, count: count, flags: flags, glide: glide)
+            return true
         }
 
         switch call.name {
@@ -1310,7 +1314,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             }
             avoidHUD(p)
             let before = capture.signature()
-            pointAndClick(p, button: button, count: count, flags: flags)
+            guard pointAndClick(p, button: button, count: count, flags: flags) else { return ("skipped: interrupted by the user", false) }
             hud.setClickThrough(false)
             var changeNote = ""
             if let before {
@@ -2194,7 +2198,7 @@ extension Agent {
     /// thing ("email", "calendar") that the app on screen may well have.
     static func namedByName(_ heard: String, _ target: String) -> Bool {
         let generic: Set<String> = ["mail", "email", "calendar", "contacts", "contact", "notes", "note", "messages", "message", "reminders",
-                                    "phone", "facetime", "photos", "music", "maps", "map", "weather", "calculator", "finder", "textedit",
+                                    "phone", "photos", "music", "maps", "map", "weather",   // not TextEdit, FaceTime, Finder, Calculator: those words only ever mean the app
                                     "leads", "inbox", "settings", "system", "preferences", "app", "apple", "http", "https", "www", "com", "net", "org"]
         let t = target.lowercased()
         if t.hasPrefix("mailto:") || t.hasPrefix("maps:") || t.hasPrefix("~") || t.hasPrefix("/") || t.hasPrefix("file:") || t.contains("/search") { return false }

@@ -40,7 +40,7 @@ svg { width: 22px; height: 22px; stroke: currentColor; stroke-width: 1.9; stroke
 [hidden] { display: none !important; }
 
 /* Soft, slowly drifting sky behind everything. */
-#app { position: fixed; inset: 0; overflow: hidden; background: linear-gradient(180deg, #f7faff 0%, #eef3fb 55%, #f3f0ff 100%); }
+#app { position: fixed; inset: 0; overflow: hidden; overflow: clip; background: linear-gradient(180deg, #f7faff 0%, #eef3fb 55%, #f3f0ff 100%); }
 #app::before, #app::after {
   content: ""; position: absolute; border-radius: 50%; pointer-events: none; filter: blur(60px); opacity: .75;
 }

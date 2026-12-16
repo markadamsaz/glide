@@ -459,14 +459,38 @@ function renderInk(t) {
   const k = W / S.screenW;          // canvas pixels per Mac point
   for (const d of S.items) drawItem(d, W, H, k);
   if (halo) {
-    const x = S.cur.x * W, y = S.cur.y * H, pulse = 1 + 0.08 * Math.sin(t / 110);
-    for (const [r, a] of [[26, 0.1], [17, 0.16], [10, 0.22]]) {
-      ictx.fillStyle = `rgba(41,128,255,${a})`;
-      ictx.beginPath(); ictx.arc(x, y, r * k * pulse, 0, 7); ictx.fill();
-    }
-    ictx.strokeStyle = 'rgba(41,128,255,0.8)'; ictx.lineWidth = 2 * k;
-    ictx.beginPath(); ictx.arc(x, y, 13 * k * pulse, 0, 7); ictx.stroke();
+    // Glide's own cursor, the same arrow as on the Mac, gliding smoothly between the 12-a-second position updates.
+    const tx = S.cur.x * W, ty = S.cur.y * H;
+    const c = renderInk.pos && renderInk.wasHaloAt && t - renderInk.wasHaloAt < 400 ? renderInk.pos : { x: tx, y: ty };
+    c.x += (tx - c.x) * 0.35; c.y += (ty - c.y) * 0.35;
+    renderInk.pos = c; renderInk.wasHaloAt = t;
+    drawGlideCursor(c.x, c.y, Math.max(44 * k, 26 * (window.devicePixelRatio || 2)));
   }
+}
+
+/** The arrow (tip up-left, rounded) with a thick white outline and a soft blue glow; tip at x,y; u = size. */
+function drawGlideCursor(x, y, u) {
+  const P = (px, py) => [x + (px + 0.34) * u, y + (py + 0.36) * u];
+  const shape = (s) => {
+    const cx = x + 0.3825 * u, cy = y + 0.385 * u;
+    const Q = (p) => [cx + (p[0] - cx) * s, cy + (p[1] - cy) * s];
+    const A = Q(P(-0.34, -0.36)), B = Q(P(0.40, -0.06)), D = Q(P(0.15, 0.11)), C = Q(P(-0.04, 0.41)), R = u / 1.2 * s;
+    const p = new Path2D();
+    p.moveTo((C[0] + A[0]) / 2, (C[1] + A[1]) / 2);
+    p.arcTo(A[0], A[1], B[0], B[1], R * 0.13); p.arcTo(B[0], B[1], D[0], D[1], R * 0.09);
+    p.arcTo(D[0], D[1], C[0], C[1], R * 0.06); p.arcTo(C[0], C[1], A[0], A[1], R * 0.09);
+    p.closePath(); return p;
+  };
+  ictx.save();
+  ictx.shadowColor = 'rgba(115,199,255,0.9)'; ictx.shadowBlur = u * 0.3;
+  ictx.fillStyle = '#fff'; ictx.fill(shape(1));
+  ictx.shadowColor = 'rgba(0,0,0,0.4)'; ictx.shadowBlur = u * 0.12; ictx.shadowOffsetY = u * 0.04;
+  ictx.fill(shape(1));
+  ictx.shadowColor = 'transparent';
+  const g = ictx.createLinearGradient(0, y, 0, y + u * 0.8);
+  g.addColorStop(0, '#142b42'); g.addColorStop(1, '#080f21');
+  ictx.fillStyle = g; ictx.fill(shape(0.8));
+  ictx.restore();
 }
 
 function inkStroke(path, color, lw) {
@@ -1051,3 +1075,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 })();
 
 window.__glide = { S, A, onFrame, onText, showScreen, toast, renderHUD, renderInfo, layout, renderMic, updatePill, updateTalk };
+
+// The soft background glows reach past the screen edge; never let focusing the message box slide the page sideways.
+{ const app = document.getElementById('app');
+  if (app) app.addEventListener('scroll', () => { if (app.scrollLeft || app.scrollTop) { app.scrollLeft = 0; app.scrollTop = 0; } }); }
