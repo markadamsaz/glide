@@ -213,6 +213,8 @@ extension SelfTest {
               "websocket frames parsed (\(events.count) events)")
         var bad = WSFrameParser()
         check((try? bad.feed(Data([0x81, 0x02, 0x61, 0x62]))) == nil, "unmasked client frame rejected")
+        var huge = WSFrameParser()
+        check((try? huge.feed(Data([0x82, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]))) == nil, "websocket frame with a negative 64-bit length rejected")
         check(RemoteServer.acceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "websocket accept key (RFC 6455 example)")
         check(WSFrameParser.frame(1, Data("hi".utf8)) == Data([0x81, 2, 0x68, 0x69]), "server frame encoded")
         check(WSFrameParser.frame(2, Data(count: 300)).prefix(4) == Data([0x82, 126, 1, 44]), "server frame 16-bit length")

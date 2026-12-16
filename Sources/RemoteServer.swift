@@ -610,7 +610,8 @@ struct WSFrameParser {
                 guard b.count >= 10 else { break }
                 len = 0; for i in 2..<10 { len = len << 8 | Int(b[i]) }; off = 10
             }
-            guard len <= Self.maxPayload else { throw URLError(.dataLengthExceedsMaximum) }
+            // len < 0: a 64-bit length with the top bit set. It would pass the size check and trap on the slice below.
+            guard len >= 0, len <= Self.maxPayload else { throw URLError(.dataLengthExceedsMaximum) }
             guard buf.count >= off + 4 + len else { break }
             let s = buf.startIndex
             let mask = [UInt8](buf[(s + off)..<(s + off + 4)])
@@ -619,6 +620,8 @@ struct WSFrameParser {
             buf.removeFirst(off + 4 + len)
             switch op {
             case 0x0:  // continuation
+                // The size limit covers the whole message, not just each piece of it.
+                guard fragments.count + payload.count <= Self.maxPayload else { throw URLError(.dataLengthExceedsMaximum) }
                 fragments.append(contentsOf: payload)
                 if fin { out.append(.message(Self.msg(fragOpcode, fragments))); fragments = Data() }
             case 0x1, 0x2:
