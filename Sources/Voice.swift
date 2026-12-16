@@ -87,7 +87,11 @@ final class Voice: NSObject {
             r?.append(buf)
         }
         engine.prepare()
-        do { try engine.start() } catch { onError?("Mic failed: \(error.localizedDescription)"); return }
+        do { try engine.start() } catch {
+            // Take the tap back off: start() runs again on the next try, and a second tap on the same bus is a crash.
+            input.removeTap(onBus: 0)
+            onError?("Mic failed: \(error.localizedDescription)"); return
+        }
         running = true
         // With Whisper, Apple's on-device recognizer still runs alongside: it's instant, so its words drive
         // acting while you talk; Whisper's transcript is what counts once you pause.
