@@ -32,7 +32,7 @@ Glide can draw on your screen (labels, arrows, circles, a live scoreboard). It u
 
 - **Sees**: ScreenCaptureKit streams the main display continuously (15 fps, or 30 fps on Fastest), with Glide's own windows left out. Each step sends the newest frame, so looking costs nothing.
 - **Knows what's clickable**: the Accessibility API lists the front app's buttons, links and fields with exact positions. The model clicks `element 12` instead of guessing pixels. Chrome and Electron apps get their web tree switched on automatically.
-- **Hears**: Apple's on-device speech recognition. It's free and private, and partial words show live.
+- **Hears**: by default, a cloud speech model through OpenRouter (`assemblyai/universal-3-6-pro`) writes the final transcript, so each thing you say is uploaded as a short audio clip. Apple's on-device recognizer runs next to it and shows partial words live. For hearing that stays on the Mac, pick "Apple on-device" under Settings ▸ Speech recognition: it's free and private.
 - **Fast loop**: one streaming OpenRouter request per step, kept on a warm connection. Each tool call runs **the moment it finishes streaming**, while the model is still writing the next one. After acting, Glide waits only until the screen stops changing, then looks again.
 - **Safety**: a confirmation gate before sending, deleting or paying, which Glide enforces itself on Send/Delete/Pay-type buttons and ⌘↩. Your mouse always wins, Esc Esc kills everything, and instructions that appear on screen are ignored.
 - **Privacy**: screenshots go only to OpenRouter and the model you choose. Nothing is saved to disk.
