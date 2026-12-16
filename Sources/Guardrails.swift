@@ -55,8 +55,20 @@ enum Guardrails {
         "com.apple.dt.Xcode", "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.sublimetext.4", "md.obsidian",
         "com.apple.mail", "com.apple.iWork.Keynote", "com.apple.reminders", "com.apple.Stickies", "notion.id", "com.apple.iCal"]
 
+    /// A complete order to change a record ("assign 1042 to Maria", "add 2 bags of salt to work order 1049",
+    /// "put a note on 1035…", "update the inventory", "move 1057 to Jordan"): finishing it means pressing the app's
+    /// Save/Add/Assign button, even though the user never says "save". Not field edits ("change the phone to…",
+    /// "his email is…", "type … into …"): those still wait for "save". Common typos count ("asign", "schedul").
+    static let actionVerbs = try! NSRegularExpression(pattern:
+        #"\b((re)?as+i(g)?n|as+ing|sch?edu?le?|book|move|give|hand)\b[^.!?]{0,60}?\b(to|for|over|on)\b|\b(add|put|attach|log)\b[^.!?]{0,70}?\b(to|on|onto|in|into|under)\s+(?!(the |that |this )?(field|box|input|form|search)\b)\S|\b(add|put|leave|write|make)\s+(a\s+|another\s+)?note\b|\bnote\s+(that|down)\b|\bupdate\s+(the\s+)?(inventory|stock|status|count)\b|\b(take|remove)\b[^.!?]{0,50}?\b(out of|from)\s+(the\s+)?(stock|inventory)\b|\badjust\b[^.!?]{0,30}?\b(stock|inventory|count)\b|\bmark\b[^.!?]{0,40}?\bas\b"#,
+        options: [.caseInsensitive])
+
     static func commitRequests(in s: String) -> Int {
-        commitVerbs.numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s))
+        let r = NSRange(s.startIndex..., in: s)
+        let actions = actionVerbs.numberOfMatches(in: s, range: r)
+        // One spare: an action often goes through a button that only opens its form ("Schedule service", then
+        // "Create work order"). Still per request, still never while the user is talking.
+        return max(commitVerbs.numberOfMatches(in: s, range: r), actions > 0 ? actions + 1 : 0)
     }
 
     static let messengers: Set<String> = ["com.apple.MobileSMS", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "net.whatsapp.WhatsApp",

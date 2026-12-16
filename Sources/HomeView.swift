@@ -199,6 +199,7 @@ struct MemoryPane: View {
                         } message: { Text("Glide will start learning about you from scratch. This can't be undone.") }
                 }
             }
+            AppNotesSection()
         }
         .padding(24)
     }
@@ -356,4 +357,52 @@ struct UsagePane: View {
             Text(Spending.money(v)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
         }
     }
+}
+
+
+/// What Glide learned about how each app or website works (one small book per app). You can read and delete it.
+struct AppNotesSection: View {
+    @State private var books: [AppMemory.Book] = []
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            if books.isEmpty {
+                Text("Nothing yet. When Glide works out how to do something in an app (a hidden menu, the right tab), it keeps a one-line note so it's faster next time.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(books, id: \.key) { b in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(b.key).font(.system(size: 12, weight: .semibold))
+                                    Spacer()
+                                    Button("Forget this app") { AppMemory.shared.clear(b.key); reload() }.buttonStyle(.borderless).font(.caption)
+                                }
+                                ForEach(b.notes, id: \.id) { n in
+                                    HStack(alignment: .top) {
+                                        Text(n.auto == true ? "↻" : "✦").foregroundStyle(.purple).help(n.auto == true ? "The steps used last time" : "Glide's note")
+                                        Text(n.text).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                        Spacer()
+                                        Button { _ = AppMemory.shared.forget(n.id, key: b.key); reload() } label: { Image(systemName: "trash") }
+                                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+        } label: {
+            Text("How apps work (\(books.reduce(0) { $0 + $1.notes.count }) notes in \(books.count) apps)").font(.system(size: 13, weight: .semibold))
+        }
+        .onAppear(perform: reload)
+        .onChange(of: open) { _, _ in reload() }
+    }
+
+    private func reload() { books = AppMemory.shared.all() }
 }

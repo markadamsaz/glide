@@ -218,7 +218,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Test lines: "~words" = live words while still talking, "!words" = finished spoken request.
             for line in t.split(separator: "\n").map(String.init) {
                 if line == "#stop" { self.agent.haltTask(hold: true) }   // the phone's Stop button
-                else if line == "#reset" { self.agent.resetForTest() }   // test runner: next task starts clean
+                else if line == "#reset" { self.agent.resetForTest() }
+                else if line == "#forget-apps" { AppMemory.shared.clear() }   // test runner: a cold start   // test runner: next task starts clean
                 else if line.hasPrefix("~") { self.agent.livePartial(String(line.dropFirst())) }
                 else if line.hasPrefix("!") { self.agent.userInput(String(line.dropFirst()), spoken: true) }
                 else { self.agent.userInput(line, spoken: false) }

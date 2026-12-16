@@ -134,10 +134,24 @@ enum LogicTest {
 
         check(Agent.wordsAdded("Go to deleted", "Go to deleted items.") == 1 && Agent.wordsAdded("Click the $150 a Month", "Click the $150 a Month saved prompt") == 2
               && Agent.wordsAdded("Go to deleted", "No, go to drafts") == 99, "finished words added after the live words")
-        for (t, n) in [("Add the 50 pound bag of Morton water softener salt to my cart", 1), ("Put the Diamond Crystal Bright and Soft in the cart", 1),
-                       ("add to cart", 1), ("Search for ice melt", 0), ("Type holiday ice melt special into the email generator", 0)] {
+        for (t, n) in [("Add the 50 pound bag of Morton water softener salt to my cart", 2), ("Put the Diamond Crystal Bright and Soft in the cart", 2),
+                       ("add to cart", 2), ("Search for ice melt", 0), ("Type holiday ice melt special into the email generator", 0),
+                       ("Assign work order 1042 to Maria Lopez", 2), ("asign wo 1053 to dev pls", 2), ("Put a note on work order 1035 saying they want a call", 2),
+                       ("We just got 40 bags of the 50 pound salt in, update the inventory", 2), ("can you take two brine tanks out of stock", 2),
+                       ("Add two 40 pound bags of salt to work order 1049", 2), ("on dispatch move 1057 over to Jordan", 2),
+                       ("New lead Tyler Brooks from Santan Brewing", 0), ("his email is tyler at santan brewing dot com", 0),
+                       ("Change the phone number to 602 555 1234", 0), ("type 480 into the phone field", 0), ("Show me Kevin's scheduled work orders", 0),
+                       ("What notes are on work order 1057?", 0)] {
             check(Guardrails.commitRequests(in: t) == n, "commit asked in \"\(t)\" = \(n) (got \(Guardrails.commitRequests(in: t)))")
         }
+        // App memory: which app a screen is, and what it may store.
+        check(AppMemory.key(app: "Google Chrome", url: "https://www.mail.google.com/u/0/#inbox") == "mail.google.com", "app key from a website's host")
+        check(AppMemory.key(app: "Google Chrome", url: "http://fleetline.localhost:8777/fleet.html?v=3") == "fleetline.localhost", "app key for a *.localhost site")
+        check(AppMemory.key(app: "Google Chrome", url: "http://127.0.0.1:8777/crm.html?v=2") == "127.0.0.1:8777/crm.html", "app key for a local dev page")
+        check(AppMemory.key(app: "Notes", url: nil) == "notes", "app key for a native app")
+        check(AppMemory.same("Assign: ⋯ on row → Assign technician… → Save assignment", "assign — ⋯ on row, Assign technician, Save assignment"), "same app note in other words")
+        check(!AppMemory.same("Add a part: Parts tab → Find a part → ＋ item", "Add a note: Notes tab → Write a note → Save note"), "different app notes")
+        check(AppMemory.looksSecret("login password: hunter22") && AppMemory.looksSecret("card 4111111111111111") && !AppMemory.looksSecret("Settings → Users tab → Remove"), "app notes refuse secrets")
         print(fails == 0 ? "ALL PASS" : "\(fails) FAILED")
         return fails == 0
     }

@@ -26,12 +26,17 @@ final class SSEToolParser {
     private var emitted = Set<Int>()
     var onText: ((String) -> Void)?
     var onToolCall: ((ToolCall) -> Void)?
+    /// Any data has arrived (text, tool calls or thinking): the call isn't stalled.
+    var sawData: Bool { lock.lock(); defer { lock.unlock() }; return _sawData }
+    private var _sawData = false
+    private let lock = NSLock()
 
     /// Returns false when the stream is finished ([DONE]).
     @discardableResult
     func feed(line: String) throws -> Bool {
         guard line.hasPrefix("data:") else { return true } // comments like ": OPENROUTER PROCESSING"
         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        lock.lock(); _sawData = true; lock.unlock()
         if payload == "[DONE]" { flushAll(); return false }
         guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return true }
         if let err = obj["error"] as? [String: Any] {

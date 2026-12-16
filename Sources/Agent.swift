@@ -76,6 +76,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     }
     private var _actions = 0
     private var doneClaimRefused = false
+    /// The app in front at the last look (website host or app name): where `learn` notes go.
+    private var appKey: String {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _appKey }
+        set { flagLock.lock(); _appKey = newValue; flagLock.unlock() }
+    }
+    private var _appKey = ""
     var sendAllowance: Int {
         get { flagLock.lock(); defer { flagLock.unlock() }; return _sendAllowance }
         set { flagLock.lock(); _sendAllowance = newValue; flagLock.unlock() }
@@ -131,7 +137,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var expectedName = ""
     /// Set when the screen changed under us mid-batch: skip the rest and look again.
     private(set) var batchAbort = false
-    func resetBatch() { batchAbort = false; screenMoved = false }
+    func resetBatch() { batchAbort = false; screenMoved = false; popupOpened = false; idsStale = false }
+    /// The last click opened a menu, dialog or page: the rest of the turn may carry on only by naming what to click.
+    private(set) var popupOpened = false
+    /// The element ids from the last look no longer match the screen (Glide re-read it mid-turn).
+    private(set) var idsStale = false
     /// Set once open_app/open_url ran in this batch: the screenshot no longer matches, so don't draw by position.
     private var screenMoved = false
     private var lastSettleMs = 0
@@ -747,6 +757,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let key = settings.apiKey
             let task = Task { try await self.client.stream(body: body, key: key, parser: parser) }
             streamTask = task
+            // A call that sends nothing for 8 s has stalled (test course: one sat silent past 15 s): drop it and
+            // ask again, which the cut-off retry below does. A slow model still streams its thinking, so it's kept.
+            let watchdog = Task {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                if !Task.isCancelled, !parser.sawData { Log.write("model sent nothing for 8 s: asking again"); task.cancel() }
+            }
+            defer { watchdog.cancel() }
             var failure: Error?
             do { try await task.value } catch { failure = error }
             streamTask = nil
@@ -772,10 +789,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 let sig = res.toolCalls.map { c -> String in
                     var a = (try? JSONSerialization.jsonObject(with: Data(c.arguments.utf8))) as? [String: Any] ?? [:]
                     for k in ["element", "replace", "submit", "continues"] { a[k] = nil }
+                    // A click two pixels off is the same click (test course: 8 clicks on one dead table cell).
+                    for k in ["x", "y"] { if let v = (a[k] as? NSNumber)?.doubleValue { a[k] = Int((v / 25).rounded()) } }
                     let d = (try? JSONSerialization.data(withJSONObject: a, options: [.sortedKeys])) ?? Data()
                     return c.name + (String(data: d, encoding: .utf8) ?? "")
                 }.sorted().joined(separator: "|")
-                repeatSigs.append(sig); if repeatSigs.count > 5 { repeatSigs.removeFirst() }
+                // Waits don't count: "return, wait, return, wait" is the same thing three times.
+                if !sig.hasPrefix("wait") { repeatSigs.append(sig); if repeatSigs.count > 5 { repeatSigs.removeFirst() } }
                 let same = repeatSigs.reversed().prefix { $0 == sig }.count
                 let looping = same == 3 && !sig.isEmpty && !sig.hasPrefix("wait")
                 if same >= 5 && !sig.hasPrefix("wait") {
@@ -845,7 +865,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             // 4. Let the screen settle before looking again.
             m.set { $0.state = .acting }
             let tSettle = CFAbsoluteTimeGetCurrent()
-            let selfWaiting: Set<String> = ["type", "dictate", "open_app", "open_url", "say", "draw", "clear_drawings", "remember", "forget", "wait", "find_text", "lookup_contact"]
+            let selfWaiting: Set<String> = ["type", "dictate", "open_app", "open_url", "say", "draw", "clear_drawings", "remember", "learn", "forget", "wait", "find_text", "lookup_contact"]
             if res.toolCalls.allSatisfy({ selfWaiting.contains($0.name) }) {
                 await capture.waitForSettle(min: 0.03, quiet: 0.05, max: 0.25)   // these already waited for the screen
             } else {
@@ -931,6 +951,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             self.expectedPID = target?.processIdentifier ?? 0
             self.expectedName = target?.localizedName ?? "the app"
         }
+        let key = AppMemory.key(app: scan.app, url: scan.url)
+        appKey = key
         Log.write("observe: app=\(scan.app) window=\"\(scan.window)\" elements=\(scan.elements.count) roots=\(scan.roots) visited=\(scan.visited) jpeg=\((jpeg?.count ?? 0) / 1024)KB quiet=\(Int(capture.quietFor * 1000))ms")
         capture.grid = settings.model.hasPrefix("google/")
         let img = capture.imageSize
@@ -945,7 +967,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             s += "No screenshot available (Screen Recording permission missing?). Rely on the element list.\n"
         }
         s += "Cursor: \(Int(cur.x)),\(Int(cur.y))\n"
-        s += "Frontmost app: \(scan.app)\(scan.window.isEmpty ? "" : " — window \"\(scan.window)\"")\n"
+        s += "Frontmost app: \(scan.app)\(scan.window.isEmpty ? "" : " — window \"\(scan.window)\"")\(scan.url.map { " — address \($0.prefix(120))" } ?? "")\n"
+        if scan.app != "?" { s += AppMemory.shared.block(key) }
         if scan.elements.isEmpty {
             s += "Clickable elements: none found (use x,y from the screenshot).\n"
         } else {
@@ -966,6 +989,36 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
     private func runnerDrawingsSummary() -> String {
         ActionRunner.queue.sync { drawings.values.sorted { $0.id < $1.id }.map { "- " + $0.summary }.joined(separator: "\n") }
+    }
+
+    // MARK: carrying on after a pop-up
+
+    /// A click opened a menu or dialog and the model already named the next thing to click in the same turn
+    /// ("⋯ More actions" then "Assign technician…", the way an app note describes it). Instead of a whole new look
+    /// (~2 s), read the new screen's controls and click the one with exactly that name, if there is just one.
+    /// Every check on the click still runs. Returns the call aimed at the new element, or nil to stop and look.
+    func carryOn(_ call: ToolCall) -> ToolCall? {
+        guard call.name == "click", var a = Optional(call.args), let want = a["target"] as? String else { return nil }
+        func norm(_ s: String) -> String {
+            s.lowercased().replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")
+                .trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        }
+        let w = norm(want)
+        guard w.count >= 3 else { return nil }
+        usleep(90_000)   // let the menu finish drawing
+        let scan = ax.scan(app: targetApp, budget: settings.speed.axBudget, visible: capture.displayBounds)
+        idsStale = true
+        var hits = scan.elements.filter { norm($0.label) == w }
+        if hits.isEmpty, w.count >= 4 { hits = scan.elements.filter { norm($0.label).hasPrefix(w + " ") } }   // "Maria Lopez 5 open jobs"
+        guard hits.count == 1, let e = hits.first else {
+            Log.write("   carry-on: \(hits.count) controls named “\(want.prefix(40))” on the new screen: looking again")
+            return nil
+        }
+        a["element"] = e.id; a["x"] = nil; a["y"] = nil
+        guard let d = try? JSONSerialization.data(withJSONObject: a), let json = String(data: d, encoding: .utf8) else { return nil }
+        Log.write("   carry-on: clicked “\(e.label.prefix(40))” on the new screen without a new look")
+        batchAbort = false; popupOpened = false
+        return ToolCall(id: call.id, name: call.name, arguments: json)
     }
 
     // MARK: actions (run on ActionRunner.queue)
@@ -1160,8 +1213,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                     if let now = capture.signature() { changed = max(changed, ScreenCapture.change(before, now)) }
                     if changed > 0.1 { break }
                 }
+                let role = num("element").flatMap { ax.lastElements[Int($0)]?.role } ?? ""
+                if changed < 0.002, !["TextField", "TextArea", "ComboBox", "SearchField", "CheckBox", "RadioButton", "PopUpButton"].contains(role) {
+                    // Nothing on screen moved: probably not clickable (a plain table cell, a label).
+                    changeNote = ". Nothing on screen changed after this click: it may not be clickable. Don't click it again; find another way (a search box, a menu, the item's own page or button)"
+                }
+                if changed > 0.01, changed <= 0.1 { idsStale = true }   // something moved: go by names from here
                 if changed > 0.1 {
-                    batchAbort = true
+                    batchAbort = true; popupOpened = true
                     changeNote = ". The screen changed (new page, window or pop-up), so Glide stopped this turn here: look at the new screen before doing anything else"
                 }
             }
@@ -1209,6 +1268,33 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "type":
             ensureTargetFocused()
+            if let id = num("element").map({ Int($0) }), let e = ax.lastElements[id], e.role == "PopUpButton" {
+                // A dropdown: open it, type the option's name (macOS and Chrome jump to it) and press Return.
+                let want = (a["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !want.isEmpty, want.count <= 60, !want.contains("\n") else { return ("error: give the option's name as text", false) }
+                let p = CGPoint(x: e.frame.midX, y: e.frame.midY)
+                avoidHUD(p)
+                Input.click(at: p, glide: glide)
+                hud.setClickThrough(false)
+                usleep(250_000)
+                Input.type(String(want.prefix(20)), fast: false)   // key presses: a menu jumps by what is typed
+                usleep(120_000)
+                Input.key("return")
+                usleep(150_000)
+                let now = ax.labelAt(p) ?? ""
+                Log.write("   picked “\(want.prefix(40))” in dropdown “\(e.label.prefix(30))”: now shows “\(now.prefix(40))”")
+                return ("picked \"\(want)\" in the \"\(e.label)\" dropdown; it now shows \"\(now.prefix(60))\". If that isn't the option you wanted, look and pick again", false)
+            }
+            if let id = num("element").map({ Int($0) }), let e = ax.lastElements[id],
+               !["Button", "Link", "MenuItem", "CheckBox", "RadioButton", "Image", "Row", "Cell", "Tab"].contains(e.role) {
+                // "Type into field 30": click that field first, so the text can't land in whatever had focus
+                // (test course: typing into a dialog whose field wasn't focused went nowhere, again and again).
+                let p = CGPoint(x: e.frame.midX, y: e.frame.midY)
+                avoidHUD(p)
+                Input.click(at: p, glide: glide)
+                hud.setClickThrough(false)
+                usleep(80_000)
+            }
             var text = a["text"] as? String ?? ""
             var submitAfter = (a["submit"] as? Bool) == true
             if text.hasSuffix("\\n") { text.removeLast(2); submitAfter = true }   // the model wrote a literal \n
@@ -1462,6 +1548,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         case "forget":
             return (Memory.shared.forget((a["id"] as? NSNumber)?.intValue ?? -1), false)
 
+        case "learn":
+            let key = appKey
+            guard !key.isEmpty else { return ("NOT saved: no app is in front.", false) }
+            return (AppMemory.shared.learn(a["note"] as? String ?? "", key: key, replaces: (a["replaces"] as? NSNumber)?.intValue), false)
+
         case "confirm" where stepIsPartial:
             return ("not yet: the user is still speaking. Wait until they finish before asking.", true)
 
@@ -1694,11 +1785,23 @@ final class ActionRunner {
     private var hadError = false
     /// A click, key, drag, scroll or submitted text ran this turn and nobody has looked at the result yet.
     private var actedUnseen: String?
+    /// Clicks continued on a new screen this turn by name (see Agent.carryOn).
+    private var carried = 0
 
     init(agent: Agent) { self.agent = agent }
 
     func enqueue(_ call: ToolCall) {
         Self.queue.async {
+            var call = call
+            if !self.finished, !self.agent.shouldSkip, self.agent.batchAbort, self.agent.popupOpened, self.carried < 3,
+               let next = self.agent.carryOn(call) {
+                call = next; self.carried += 1
+            } else if !self.finished, !self.agent.shouldSkip, !self.agent.batchAbort, self.agent.idsStale,
+                      call.args["element"] != nil || call.args["x"] != nil {
+                // The screen was re-read mid-turn, so ids and positions planned for the old one are stale.
+                if call.name == "click", let next = self.agent.carryOn(call) { call = next; self.carried += 1 }
+                else { self.results[call.id] = "skipped: the screen changed, look again first"; return }
+            }
             if self.finished || self.agent.shouldSkip || self.agent.batchAbort {
                 self.results[call.id] = self.agent.batchAbort ? "skipped: the screen changed, look again first" : "skipped: interrupted by the user"
                 return

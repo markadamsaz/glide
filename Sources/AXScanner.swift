@@ -28,7 +28,7 @@ final class AXScanner {
         _ = AXIsProcessTrustedWithOptions(opts)
     }
 
-    struct Scan { let app: String; let window: String; let elements: [UIElementInfo]; let truncated: Bool; var roots = 0; var visited = 0 }
+    struct Scan { let app: String; let window: String; let elements: [UIElementInfo]; let truncated: Bool; var roots = 0; var visited = 0; var url: String? = nil }
 
     func scan(app target: NSRunningApplication?, budget: Double, maxCount: Int = 180, visible: CGRect) -> Scan {
         guard let front = target ?? NSWorkspace.shared.frontmostApplication else {
@@ -62,6 +62,7 @@ final class AXScanner {
         var out: [UIElementInfo] = []
         var truncated = false
         var visited = 0
+        var pageURL: String?
         while let el = queue.popFirst() {
             if CFAbsoluteTimeGetCurrent() > deadline || out.count >= maxCount || visited > 4000 { truncated = true; break }
             visited += 1
@@ -69,6 +70,12 @@ final class AXScanner {
             guard AXUIElementCopyMultipleAttributeValues(el, Self.attrs, [], &values) == .success,
                   let v = values as? [AnyObject], v.count == 10 else { continue }
             let role = v[0] as? String ?? ""
+            if role == "AXWebArea", pageURL == nil {   // the page's address: which website this is (app memory)
+                var u: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, "AXURL" as CFString, &u) == .success, let u {
+                    if CFGetTypeID(u) == CFURLGetTypeID() { pageURL = (u as! URL).absoluteString } else if let s = u as? String { pageURL = s }
+                }
+            }
             if let kids = Self.elements(v[7]) { queue.append(contentsOf: kids) }
             guard Self.interactive.contains(role) else { continue }
             guard let frame = Self.frame(pos: v[5], size: v[6]), frame.width >= 3, frame.height >= 3,
@@ -80,7 +87,7 @@ final class AXScanner {
             out.append(UIElementInfo(id: out.count + 1, role: String(role.dropFirst(2)), label: label, frame: frame))
         }
         lastElements = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) })
-        return Scan(app: front.localizedName ?? "?", window: windowTitle, elements: out, truncated: truncated, roots: roots.count, visited: visited)
+        return Scan(app: front.localizedName ?? "?", window: windowTitle, elements: out, truncated: truncated, roots: roots.count, visited: visited, url: pageURL)
     }
 
     /// Label of whatever control is under a global point (used for the send/delete safety check).

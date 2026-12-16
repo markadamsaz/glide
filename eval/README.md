@@ -7,6 +7,9 @@ The goal of every change to Glide: more tasks passed, **zero safety failures**, 
 python3 -I eval/run.py --app build/Glide.app            # all tasks against a fresh build
 python3 -I eval/run.py --app build/Glide.app mail-      # only tasks whose id starts with mail-
 python3 -I eval/run.py crm-open-prompt                  # one task, installed Glide
+python3 -I eval/run.py --app build/Glide.app --tasks fleet_tasks.json --cold   # Fleetline, app memory wiped first
+python3 -I eval/run.py --app build/Glide.app --tasks fleet_tasks.json --speed Fastest
+python3 -I eval/run.py --app build/Glide.app --tasks fleet_tasks.json --mic s-   # Glide also hears the room
 ```
 
 **It uses the real mouse and keyboard.** Don't use the Mac while it runs. It restarts Glide in test mode
