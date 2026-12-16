@@ -283,6 +283,8 @@ final class RemoteServer: ObservableObject {
                 syncPhoneMic()
             case "confirm":
                 let ok = j["ok"] as? Bool ?? false
+                // A locked Mac takes no approvals (the README promises requests are refused); declining always works.
+                if ok, !allowCommand(c) { return }
                 DispatchQueue.main.async { self.agent?.remoteConfirm(ok, device: c.deviceName) }
             case "continue":
                 guard allowCommand(c) else { return }
