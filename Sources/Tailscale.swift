@@ -31,12 +31,28 @@ final class Tailscale: ObservableObject {
         let o = Pipe(), e = Pipe()
         p.standardOutput = o; p.standardError = e
         do { try p.run() } catch { return nil }
+        // Read both pipes while the command runs. Reading only after it exits stalls once the output is bigger
+        // than the pipe buffer (about 64 KB): `status --json` on a large tailnet blocked until the timeout and
+        // came back cut short, so Glide showed "not connected" and refused every phone request.
+        final class Sink { let lock = NSLock(); var data = Data() }
+        let outSink = Sink(), errSink = Sink()
+        let readers = DispatchGroup()
+        for (pipe, sink) in [(o, outSink), (e, errSink)] {
+            DispatchQueue.global(qos: .utility).async(group: readers) {
+                while true {
+                    let d = pipe.fileHandleForReading.availableData   // waits for output; empty at end of file
+                    if d.isEmpty { break }
+                    sink.lock.lock(); sink.data.append(d); sink.lock.unlock()
+                }
+            }
+        }
         let deadline = Date().addingTimeInterval(timeout)
         while p.isRunning && Date() < deadline { usleep(20_000) }
         let timedOut = p.isRunning
         if timedOut { p.terminate(); p.waitUntilExit() }
-        let out = String(data: o.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let err = String(data: e.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        _ = readers.wait(timeout: .now() + 2)   // the pipes close when the command ends; don't hang if one is held open
+        func text(_ s: Sink) -> String { s.lock.lock(); defer { s.lock.unlock() }; return String(data: s.data, encoding: .utf8) ?? "" }
+        let out = text(outSink), err = text(errSink)
         // A first-time `serve` waits for Serve to be enabled on the tailnet and prints the link: keep it.
         if timedOut { return (-1, out, err.isEmpty && out.isEmpty ? "timed out" : err) }
         return (p.terminationStatus, out, err)
