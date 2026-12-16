@@ -721,7 +721,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
             // A call cut off by a race (not by the user's stop) mustn't end the task: look again with the same words.
             // The user grabbing the mouse cancels the stream too, but that is a pause, not a race: no retry then.
-            let tookOverNow = await MainActor.run { self.tookOver || self.m.state == .paused }
+            let tookOverNow = await MainActor.run { self.m.state == .paused }
             if let failure, failure is CancellationError || (failure as? URLError)?.code == .cancelled,
                res.toolCalls.isEmpty, !Task.isCancelled, sessionActive, cutOffRetries < 3, !tookOverNow {
                 cutOffRetries += 1
