@@ -36,6 +36,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         set { flagLock.lock(); _stepIsPartial = newValue; flagLock.unlock() }
     }
     private var loopTask: Task<Void, Never>?
+    private var loopGen = 0                      // counts loops started, so a finished old loop can tell it is old (main thread)
     private var streamTask: Task<Void, Error>?
     private let flagLock = NSLock()
     private var _interrupt = false
@@ -565,10 +566,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     // MARK: loop
 
     private func startLoop() {
+        loopGen += 1
+        let gen = loopGen
         loopTask = Task.detached(priority: .userInitiated) { [weak self] in
             await self?.runLoop()
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                // A loop cancelled by Stop can finish after a newer one has started: it must not clear the
+                // newer loop's task, reset its state or start a third loop next to it.
+                guard let self, self.loopGen == gen else { return }
                 self.loopTask = nil
                 if self.sessionActive && self.m.state != .paused && self.m.state != .error {
                     self.m.set { $0.state = self.voice?.running == true ? .listening : .idle; $0.activity = "" }
