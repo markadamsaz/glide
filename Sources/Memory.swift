@@ -16,6 +16,9 @@ final class Memory: ObservableObject {
     }
 
     @Published private(set) var notes: [Note] = []
+    /// The same list, guarded by `lock`: what remember, forget and promptBlock read and write. `notes` is for the
+    /// UI and only catches up on the main thread, so reading it from the action queue lost a note saved a moment before.
+    private var stored: [Note] = []
     private let url: URL
     private let lock = NSLock()
 
@@ -24,7 +27,7 @@ final class Memory: ObservableObject {
             .appendingPathComponent("Glide", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         url = dir.appendingPathComponent("memory.json")
-        if let d = try? Data(contentsOf: url), let n = try? JSONDecoder().decode([Note].self, from: d) { notes = n }
+        if let d = try? Data(contentsOf: url), let n = try? JSONDecoder().decode([Note].self, from: d) { notes = n; stored = n }
     }
 
     /// Adds a note, or rewrites note `replaces`. Returns a short result for the model.
@@ -32,7 +35,7 @@ final class Memory: ObservableObject {
         let text = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxChars))
         guard !text.isEmpty else { return "error: empty note" }
         lock.lock(); defer { lock.unlock() }
-        var n = notes
+        var n = stored
         if let r = replaces, let i = n.firstIndex(where: { $0.id == r }) {
             n[i].text = text; n[i].updated = Date()
             if byUser { n[i].byUser = true }
@@ -50,8 +53,8 @@ final class Memory: ObservableObject {
 
     func forget(_ id: Int) -> String {
         lock.lock(); defer { lock.unlock() }
-        guard notes.contains(where: { $0.id == id }) else { return "no note #\(id)" }
-        commit(notes.filter { $0.id != id })
+        guard stored.contains(where: { $0.id == id }) else { return "no note #\(id)" }
+        commit(stored.filter { $0.id != id })
         Log.write("memory forget #\(id)")
         return "forgot #\(id)"
     }
@@ -60,13 +63,15 @@ final class Memory: ObservableObject {
 
     /// The block appended to the system prompt.
     var promptBlock: String {
-        lock.lock(); let n = notes; lock.unlock()
+        lock.lock(); let n = stored; lock.unlock()
         if n.isEmpty { return "What you know about this user: nothing yet." }
         return "What you know about this user. Use a note only when the user's words clearly refer to it (e.g. they say the exact phrase); never let a note pick an app or action the user didn't ask for:\n"
             + n.map { "#\($0.id) \($0.text)" }.joined(separator: "\n")
     }
 
+    /// Call with `lock` held.
     private func commit(_ n: [Note]) {
+        stored = n
         if let d = try? JSONEncoder().encode(n) {
             try? d.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
