@@ -46,6 +46,9 @@ enum SelfTest {
             check(got == want, "url \(raw) -> \(got)")
         }
         check(Agent.makeURL("~/Downloads")?.path == NSHomeDirectory() + "/Downloads", "url ~/Downloads")
+        check(Guardrails.opensTerminal(URL(fileURLWithPath: "/tmp/x.command")) && Guardrails.opensTerminal(URL(string: "ssh://host")!)
+              && !Guardrails.opensTerminal(URL(string: "https://example.com/a.command")!)
+              && !Guardrails.opensTerminal(URL(fileURLWithPath: NSHomeDirectory() + "/Downloads")), "links and files that run in Terminal are refused")
         for (l, want) in [("Allow", true), ("Always Allow", true), ("Allow While Using App", true), ("Trust", true), ("Allow all cookies? no", false),
                           ("Allowance calculator", false), ("Open", false), ("Send", false)] {
             check(Guardrails.matches(Guardrails.grantLabels, l) == want, "grant label \(l)")

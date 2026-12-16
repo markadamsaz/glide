@@ -1280,6 +1280,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let raw = (a["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if let why = notNamedYet(raw) { return (why, false) }
             guard let url = Self.makeURL(raw) else { return ("error: \"\(raw)\" isn't a web address, app link or folder path", false) }
+            if Guardrails.opensTerminal(url) {
+                batchAbort = true
+                Log.write("GUARD refused open \(raw): it would run in Terminal")
+                return ("NOT opened: that would run a command in Terminal. Glide never runs terminal commands; tell the user what to open instead.", false)
+            }
             // No existence check here: touching ~/Documents or ~/Downloads would make macOS ask the user to give Glide
             // access to them. Finder opens the folder itself; NSWorkspace reports failure if it can't.
             var appName = (a["app"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""

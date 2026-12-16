@@ -168,6 +168,13 @@ enum Guardrails {
             }.joined(separator: "+")
     }
 
+    /// Links and files that macOS opens by running something in Terminal (a .command script, an ssh: link).
+    /// Opening one is running a command, which Glide never does.
+    static func opensTerminal(_ url: URL) -> Bool {
+        if url.isFileURL { return ["command", "tool", "terminal"].contains(url.pathExtension.lowercased()) }
+        return ["ssh", "telnet", "x-man-page"].contains((url.scheme ?? "").lowercased())
+    }
+
     /// System-wide combos Glide never presses: log out, force quit, lock, shut down/restart shortcuts.
     static func neverKeys(_ keys: String) -> Bool {
         let k = Set(keys.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+").map { $0 == "command" ? "cmd" : $0 == "option" || $0 == "opt" ? "alt" : $0 == "control" ? "ctrl" : String($0) })
