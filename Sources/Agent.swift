@@ -450,7 +450,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
         // The same words heard twice (Mac mic and phone mic, or Whisper's backup request) run once.
         let nowT = CFAbsoluteTimeGetCurrent()
-        if nowT - lastRequest.at < 12, Self.sameWords(t, lastRequest.text)
+        // Only speech can be heard twice: typing the same request again is the user asking again.
+        if spoken, nowT - lastRequest.at < 12, Self.sameWords(t, lastRequest.text)
             || Self.overlap(Self.wordSet(t), Self.wordSet(lastRequest.text)) > 0.85 && Self.wordSet(t).count >= 3 {
             Log.write("dropped duplicate request (heard twice): \(t)")
             return
