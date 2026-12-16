@@ -1129,6 +1129,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             var submitAfter = (a["submit"] as? Bool) == true
             if text.hasSuffix("\\n") { text.removeLast(2); submitAfter = true }   // the model wrote a literal \n
             text = text.replacingOccurrences(of: "\\n", with: "\n")
+            // A carriage return acts as Return too: fold it into "\n" so the terminal and chat-box checks see it.
+            text = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             if let why = typingForbidden(text + (submitAfter ? "\n" : "")) {
                 batchAbort = true
                 Log.write("GUARD refused typing: \(why)")
@@ -1172,7 +1174,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "dictate":
             ensureTargetFocused()
-            let text = a["text"] as? String ?? ""
+            let text = (a["text"] as? String ?? "").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             if let why = typingForbidden(text) { batchAbort = true; return ("NOT typed: \(why)", false) }
             if let why = keyboardBlocked() { return (why, false) }
             act("Writing what you say")
