@@ -77,7 +77,7 @@ final class AgentCursorView: NSView {
     // MARK: drawing
 
     /// The arrow (tip up-left, rounded), the same shape as the one inside the cloud, with its tip at the origin.
-    static let unit: CGFloat = 34
+    static let unit: CGFloat = 44
     static func arrowPath() -> CGPath {
         let u = unit
         func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: (x + 0.34) * u, y: (y + 0.36) * u) }
@@ -103,12 +103,12 @@ final class AgentCursorView: NSView {
         for r in rings {
             let a = CGFloat(min(1, (now - r.t0) / 0.5))
             let k = 1 - pow(1 - a, 3)
-            let rad = 4 + 20 * k
+            let rad = 5 + 26 * k
             let rect = CGRect(x: r.p.x - rad, y: r.p.y - rad, width: rad * 2, height: rad * 2)
             g.setStrokeColor(CGColor(srgbRed: 0.1, green: 0.2, blue: 0.35, alpha: 0.22 * (1 - a)))
-            g.setLineWidth(3); g.strokeEllipse(in: rect)
+            g.setLineWidth(4); g.strokeEllipse(in: rect)
             g.setStrokeColor(CGColor(gray: 1, alpha: 0.95 * (1 - a)))
-            g.setLineWidth(1.6); g.strokeEllipse(in: rect)
+            g.setLineWidth(2.2); g.strokeEllipse(in: rect)
         }
         guard visible else { return }
         let c = current(now)
@@ -144,14 +144,15 @@ final class AgentCursorView: NSView {
         g.scaleBy(x: scale * squash, y: scale)
         g.translateBy(x: -Self.centre.x, y: -Self.centre.y)
         g.setAlpha(alpha)
-        g.setShadow(offset: CGSize(width: 0, height: 1.5), blur: 5, color: CGColor(gray: 0, alpha: 0.35))
-        g.addPath(Self.arrow)
-        g.setFillColor(.white)
-        g.fillPath()
+        // A soft sky-blue glow (shows on dark pages) under a dark drop shadow (shows on light ones).
+        g.setShadow(offset: .zero, blur: 14, color: CGColor(srgbRed: 0.45, green: 0.78, blue: 1, alpha: 0.9))
+        g.addPath(Self.arrow); g.setFillColor(.white); g.fillPath()
+        g.setShadow(offset: CGSize(width: 0, height: 2), blur: 6, color: CGColor(gray: 0, alpha: 0.4))
+        g.addPath(Self.arrow); g.setFillColor(.white); g.fillPath()
         g.setShadow(offset: .zero, blur: 0, color: nil)
         // White outline: stroke inside a slightly smaller copy.
         g.translateBy(x: Self.centre.x, y: Self.centre.y)
-        g.scaleBy(x: 0.84, y: 0.84)
+        g.scaleBy(x: 0.80, y: 0.80)   // a thick white outline, like the recording
         g.translateBy(x: -Self.centre.x, y: -Self.centre.y)
         g.addPath(Self.arrow)
         g.clip()
@@ -162,7 +163,7 @@ final class AgentCursorView: NSView {
 
     /// A teardrop: round head where it's going, a pointed tail behind that grows with its speed.
     private func drawComet(_ g: CGContext, head: CGPoint, dir: CGVector, speed: CGFloat, alpha: CGFloat = 1) {
-        let r: CGFloat = 6.5
+        let r: CGFloat = 8.5
         let len = min(130, max(r * 1.5, speed * 0.045))
         let nx = -dir.dy, ny = dir.dx
         let tail = CGPoint(x: head.x - dir.dx * len, y: head.y - dir.dy * len)
@@ -175,10 +176,12 @@ final class AgentCursorView: NSView {
         p.closeSubpath()
         g.saveGState()
         g.setAlpha(alpha)
-        g.setShadow(offset: CGSize(width: 0, height: 1), blur: 4, color: CGColor(gray: 0, alpha: 0.3))
+        g.setShadow(offset: .zero, blur: 12, color: CGColor(srgbRed: 0.45, green: 0.78, blue: 1, alpha: 0.85))
+        g.addPath(p); g.setFillColor(.white); g.fillPath()
+        g.setShadow(offset: CGSize(width: 0, height: 1), blur: 4, color: CGColor(gray: 0, alpha: 0.35))
         g.addPath(p); g.setFillColor(.white); g.fillPath()
         g.setShadow(offset: .zero, blur: 0, color: nil)
-        g.addPath(p); g.setFillColor(Self.ink[1]); g.setStrokeColor(.white); g.setLineWidth(1.6)
+        g.addPath(p); g.setFillColor(Self.ink[1]); g.setStrokeColor(.white); g.setLineWidth(2.4)
         g.drawPath(using: .fillStroke)
         g.restoreGState()
     }

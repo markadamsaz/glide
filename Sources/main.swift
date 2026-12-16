@@ -51,7 +51,7 @@ if let i = args.firstIndex(of: "--cursor-frames"), i + 1 < args.count {
         let ctx = NSGraphicsContext(bitmapImageRep: rep)!
         NSGraphicsContext.current = ctx
         ctx.cgContext.translateBy(x: 0, y: v.bounds.height); ctx.cgContext.scaleBy(x: 1, y: -1)
-        NSColor(srgbRed: 0.35, green: 0.65, blue: 0.98, alpha: 1).setFill(); v.bounds.fill()
+        NSColor(srgbRed: 0.09, green: 0.11, blue: 0.15, alpha: 1).setFill(); v.bounds.fill()
         v.draw(v.bounds)
         NSGraphicsContext.restoreGraphicsState()
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(format: "%@/c%03d.png", dir, n)))

@@ -77,7 +77,8 @@ final class OverlayController {
     /// How long a flight takes: quick, a little longer for long trips (Settings ▸ mouse speed scales it).
     static func flightTime(_ a: CGPoint, _ b: CGPoint) -> Double {
         let d = Double(hypot(b.x - a.x, b.y - a.y))
-        return min(0.42, 0.2 + d / 3200) / max(0.5, Input.glideSpeed.squareRoot())
+        // Never so quick you can't see it fly, whatever the mouse speed setting (2× made it a 0.14 s blink).
+        return max(0.26, min(0.45, 0.26 + d / 3200) / max(0.8, min(1.15, Input.glideSpeed.squareRoot())))
     }
 
     /// Flies Glide's cursor to p (tip on p) and returns once it has landed. Call off the main thread.

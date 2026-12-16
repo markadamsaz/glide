@@ -219,6 +219,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for line in t.split(separator: "\n").map(String.init) {
                 if line == "#stop" { self.agent.haltTask(hold: true) }   // the phone's Stop button
                 else if line == "#reset" { self.agent.resetForTest() }
+                else if line == "#cursor" {   // Glide's own cursor: fly to two spots and ring (no clicks)
+                    let o = self.agent.overlay
+                    DispatchQueue.global().async {
+                        for p in [CGPoint(x: 400, y: 500), CGPoint(x: 900, y: 300)] { o.flyCursor(to: p); o.clickRing(at: p); usleep(500_000) }
+                    }
+                }
                 else if line == "#forget-apps" { AppMemory.shared.clear() }   // test runner: a cold start   // test runner: next task starts clean
                 else if line.hasPrefix("~") { self.agent.livePartial(String(line.dropFirst())) }
                 else if line.hasPrefix("!") { self.agent.userInput(String(line.dropFirst()), spoken: true) }
