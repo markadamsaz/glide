@@ -319,7 +319,11 @@ final class RemoteServer: ObservableObject {
 
     /// Phone audio -> WAV -> the same Whisper path as the Mac mic -> userInput(spoken: true).
     private func transcribe(_ pcm: Data, fallback: String, client c: RemoteClient) {
-        let samples = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        let all = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        let samples = RemoteAudio.trimSilence(all)
+        if all.count - samples.count > 16000 / 2 {
+            Log.write(String(format: "remote: trimmed %.1fs of silence (%.1fs of speech left)", Double(all.count - samples.count) / 16000, Double(samples.count) / 16000))
+        }
         let seconds = Double(samples.count) / 16000
         let endAt = CFAbsoluteTimeGetCurrent()
         guard seconds >= 0.3 else {
@@ -723,4 +727,24 @@ final class RemoteClient {
 enum RemoteAudio {
     /// 16 kHz mono Int16 samples -> WAV (same format the Mac mic path sends to Whisper).
     static func wav(_ s: [Int16]) -> Data { WhisperListener.wav(s) }
+
+    /// Cuts the quiet before and after the speech (keeping 0.3 s either side). Long stretches of room noise
+    /// are where speech models invent words.
+    static func trimSilence(_ s: [Int16]) -> [Int16] {
+        let frame = 320   // 20 ms
+        guard s.count > frame * 10 else { return s }
+        var rms: [Double] = []
+        var i = 0
+        while i + frame <= s.count {
+            var e = 0.0
+            for j in i..<(i + frame) { let v = Double(s[j]); e += v * v }
+            rms.append((e / Double(frame)).squareRoot()); i += frame
+        }
+        let sorted = rms.sorted()
+        let floor = sorted[sorted.count / 5]                     // the quietest fifth is the room
+        let thr = max(floor * 3, 300)
+        guard let first = rms.firstIndex(where: { $0 > thr }), let last = rms.lastIndex(where: { $0 > thr }) else { return s }
+        let a = max(0, (first - 15) * frame), b = min(s.count, (last + 16) * frame)
+        return b - a >= frame * 10 ? Array(s[a..<b]) : s
+    }
 }

@@ -164,6 +164,8 @@ enum Prompt {
     - Never press Return or Send to send a message unless the user said to send it ("send it", "and send", "press \
     enter"). "Type X to Claude" or "tell him X" means type it and leave it in the box. Glide holds Return in chat \
     boxes itself; each "send" allows one message.
+    - "Open X" / "go to X" / "switch to X" for an app: ALWAYS call open_app for it, even if X looks open or in front \
+    (another window may cover it; bringing it forward is harmless). Never answer "X is already open" instead.
     - Never type passwords, card numbers or other secrets; ask the user to do that part.
     - Never click Allow/OK/Don't Allow on macOS permission, password or security prompts (including ones about \
     Glide itself). Only the user decides those. Glide also blocks it.

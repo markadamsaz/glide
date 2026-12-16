@@ -475,6 +475,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         lookOnly = intent == .screenQuestion
         if talkOnly { Log.write("intent: \(intent) (answer only, no screen actions)") }
         if lookOnly { Log.write("intent: question about the screen (look, point and answer; no clicks or typing)") }
+        if !talkOnly { DispatchQueue.main.async { NotificationCenter.default.post(name: .glideTaskStarting, object: nil) } }
         saidSinceUser = []; repeatSigs = []
         // A new request: whatever Glide said for the last one is out of date, so the pill shows what's happening now.
         m.set { $0.reply = ""; $0.activity = "" }
@@ -1226,6 +1227,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "open_app":
             let name = a["name"] as? String ?? ""
+            if name.lowercased().trimmingCharacters(in: .whitespaces) == "glide" {
+                return ("NOT opened: Glide is you. Its own windows are hidden from your screenshots and are moved out of the way when a task starts. Do what the user asked with the app they named.", false)
+            }
             if let why = notNamedYet(name) { return (why, false) }
             act("Opening \(name)")
             let p = Process()

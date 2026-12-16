@@ -186,7 +186,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !AXScanner.hasPermission { AXScanner.requestPermission() }
         if !ScreenCapture.hasPermission { ScreenCapture.requestPermission() }
         if Settings.shared.apiKey.isEmpty { openWindow(tab: .settings) } else { agent.startSession() }
-        if !CommandLine.arguments.contains("--dev-inbox") && !Settings.shared.apiKey.isEmpty { openSettings() }
+        // No big window at launch: it covered the screen, and Glide can't see its own windows, so it
+        // answered about the app underneath ("Claude is already open"). Settings live in the menu bar.
+        NotificationCenter.default.addObserver(forName: .glideTaskStarting, object: nil, queue: .main) { [weak self] _ in
+            // A task is starting: Glide's own window gets out of the way so the screen matches what Glide sees.
+            if let w = self?.settingsWindow, w.isVisible { w.orderOut(nil); Log.write("hid Glide's window for the task") }
+        }
         if CommandLine.arguments.contains("--dev-inbox") { startDevInbox() }
         RemoteServer.shared.agent = agent
         if Settings.shared.remoteEnabled { RemoteServer.shared.apply(enabled: true) }
@@ -276,3 +281,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return img
     }
 }
+
+extension Notification.Name { static let glideTaskStarting = Notification.Name("glideTaskStarting") }
