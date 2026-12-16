@@ -190,6 +190,7 @@ extension SelfTest {
                   "http request parsed")
         } else { check(false, "http request parsed") }
         check((try? HTTPRequest.parse(raw.prefix(raw.count - 2))) as? (HTTPRequest, Int) == nil, "http waits for full body")
+        check((try? HTTPRequest.parse(Data("POST /api/pair HTTP/1.1\r\nContent-Length: -5\r\n\r\nhello".utf8))) == nil, "http negative content-length rejected")
 
         // WebSocket frames: masked text, a 70 KB binary (64-bit length), fragmentation, ping, close.
         func masked(_ op: UInt8, _ p: Data, fin: Bool = true) -> Data {

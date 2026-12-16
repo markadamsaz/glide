@@ -523,7 +523,7 @@ struct HTTPRequest {
             r.headers[k] = r.headers[k].map { "\($0), \(v)" } ?? v
         }
         let len = Int(r.headers["content-length"] ?? "0") ?? 0
-        guard len <= 8192 else { throw URLError(.dataLengthExceedsMaximum) }
+        guard len >= 0, len <= 8192 else { throw URLError(.dataLengthExceedsMaximum) }   // a negative length would trap on the slice below
         let bodyStart = end.upperBound
         guard buf.count - (bodyStart - buf.startIndex) >= len else { return nil }
         r.body = buf[bodyStart..<(bodyStart + len)]
