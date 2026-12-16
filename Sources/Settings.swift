@@ -69,7 +69,9 @@ final class Settings: ObservableObject {
         mouseSpeed = d.object(forKey: "mouseSpeed") as? Double ?? 1.0
         apiKey = Self.loadKey()
         speechEngine = d.string(forKey: "speechEngine") ?? "whisper"
-        whisperModel = d.string(forKey: "whisperModel") ?? WhisperListener.defaultModel
+        // Older defaults move up to the current best; a model the user typed in themselves is kept.
+        let wm = d.string(forKey: "whisperModel") ?? WhisperListener.defaultModel
+        whisperModel = WhisperListener.oldDefaults.contains(wm) ? WhisperListener.defaultModel : wm
         actWhileTalking = d.object(forKey: "actWhileTalking") as? Bool ?? true
         drawFont = d.string(forKey: "drawFont") ?? "Bradley Hand"
         remoteEnabled = d.object(forKey: "remoteEnabled") as? Bool ?? false

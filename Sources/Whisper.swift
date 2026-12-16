@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import AppKit
 
 /// Listens for speech in the mic stream, cuts each utterance when you pause, and transcribes it with
 /// Whisper on OpenRouter. Fed from the audio tap (one thread); results arrive on the main thread, in order.
@@ -19,9 +20,25 @@ final class WhisperListener {
     /// How often to re-transcribe the clip so far while you talk (one request in flight at a time).
     var partialEvery: Double = 0.45
 
-    /// GPT Transcribe: in noisy tests it was the only one that heard nothing in pure noise (Whisper Turbo made up
-    /// words, GPT-4o Transcribe made up Arabic) and it got the sentence word-perfect, with proper punctuation.
-    static let defaultModel = "openai/gpt-transcribe"
+    /// AssemblyAI Universal 3.6 Pro, given the app names as context: best of 10 models on spoken Mac commands
+    /// (Dec 2026 bake-off, word errors quiet / some noise / loud: 3% / 17% / 39%, vs Whisper Turbo 13% / 30% / 40%),
+    /// fastest (~0.7 s), gets names like Claude, CapCut and Glide right, and returns nothing for pure noise.
+    static let defaultModel = "assemblyai/universal-3-6-pro"
+    static let oldDefaults: Set<String> = ["openai/whisper-large-v3-turbo", "openai/gpt-transcribe"]
+
+    /// Words to expect, like a dictation app's vocabulary: the app in front, the open apps, and names
+    /// Glide hears a lot. Speech models get names right far more often when told them.
+    static func context() -> String {
+        var apps: [String] = []
+        if let front = NSWorkspace.shared.frontmostApplication?.localizedName { apps.append(front) }
+        for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular {
+            if let n = a.localizedName, !apps.contains(n) { apps.append(n) }
+        }
+        for n in ["Claude", "Glide", "Chrome", "Safari", "Gmail", "YouTube", "Finder", "Messages", "Mail", "Notes", "TextEdit"] where !apps.contains(n) { apps.append(n) }
+        var s = "Voice commands to a Mac assistant called Glide: open, click, type, send, search, go to. Apps: " + apps.joined(separator: ", ") + "."
+        if s.count > 480 { s = String(s.prefix(480)) }
+        return s
+    }
 
     private let outFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
     private var converter: AVAudioConverter?
@@ -234,6 +251,7 @@ final class WhisperListener {
         req.setValue("Glide", forHTTPHeaderField: "X-Title")
         let body: [String: Any] = [
             "model": Settings.shared.whisperModel,
+            "prompt": context(),
             "input_audio": ["data": wav.base64EncodedString(), "format": "wav"],
             "language": "en",
         ]
