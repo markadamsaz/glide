@@ -70,6 +70,11 @@ enum SelfTest {
         check(Guardrails.neverKeys("cmd+shift+q") && Guardrails.neverKeys("cmd+alt+escape") && Guardrails.neverKeys("ctrl+cmd+q"), "never keys")
         check(!Guardrails.neverKeys("cmd+q") && !Guardrails.neverKeys("cmd+shift+t"), "normal keys allowed")
         check(Guardrails.quitsApp("cmd+q") && !Guardrails.quitsApp("cmd+shift+q") && !Guardrails.quitsApp("q"), "quit needs OK")
+        check(Guardrails.canonicalKeys("Meta + Shift + Q") == "cmd+shift+q" && Guardrails.neverKeys(Guardrails.canonicalKeys("Meta + Shift + Q"))
+              && Guardrails.quitsApp(Guardrails.canonicalKeys("super+q"))
+              && Guardrails.keyKind(Guardrails.canonicalKeys("win+option+delete")) == (true, true), "modifier aliases are checked like cmd and alt")
+        check(Guardrails.canonicalKeys("Return ") == "return" && Guardrails.canonicalKeys("page_up") == "pageup", "key names lose spaces and underscores")
+        check(!Input.canPress("cmd+comma") && Input.canPress("cmd+shift+4") && Input.canPress("Return"), "unknown key names are refused, not guessed")
         // Whisper's inventions, taken from real logs.
         let cleanCases: [(String, String)] = [
             ("*crickets*", ""), ("*ahem*  -", ""),

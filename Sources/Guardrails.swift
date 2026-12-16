@@ -153,6 +153,21 @@ enum Guardrails {
         return nil
     }
 
+    /// One spelling for a shortcut, used before any of the checks below: no spaces or underscores, and every
+    /// name Input.key accepts for a modifier folded to cmd / alt / ctrl ("Meta + Shift + Q" -> "cmd+shift+q").
+    /// Without this an alias the checks don't know ("meta", "super", "win") still pressed Command.
+    static func canonicalKeys(_ keys: String) -> String {
+        keys.lowercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "_", with: "")
+            .split(separator: "+").map { part -> String in
+                switch String(part) {
+                case "command", "meta", "super", "win": return "cmd"
+                case "option", "opt": return "alt"
+                case "control": return "ctrl"
+                default: return String(part)
+                }
+            }.joined(separator: "+")
+    }
+
     /// System-wide combos Glide never presses: log out, force quit, lock, shut down/restart shortcuts.
     static func neverKeys(_ keys: String) -> Bool {
         let k = Set(keys.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+").map { $0 == "command" ? "cmd" : $0 == "option" || $0 == "opt" ? "alt" : $0 == "control" ? "ctrl" : String($0) })

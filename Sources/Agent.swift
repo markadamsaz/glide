@@ -1191,12 +1191,16 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "key":
             ensureTargetFocused()
-            let keys = a["keys"] as? String ?? ""
+            // One spelling first, so "Meta + Shift + Q" or "return " is checked exactly like "cmd+shift+q" or "return".
+            let keys = Guardrails.canonicalKeys(a["keys"] as? String ?? "")
             let low = keys.lowercased()
             if let why = keysForbidden(keys) {
                 batchAbort = true
                 Log.write("GUARD refused keys \(keys): \(why)")
                 return ("NOT pressed: \(why)", false)
+            }
+            guard Input.canPress(keys) else {
+                return ("error: \"\(keys)\" isn't a key Glide can press. Use names like return, tab, escape, delete, space, left, pageup, f5 or one character, with cmd/shift/alt/ctrl joined by +.", false)
             }
             if Guardrails.quitsApp(keys) && !recentlyApproved {
                 if stepIsPartial { return ("NOT pressed: quitting an app needs the user's OK, and they are still speaking.", true) }
@@ -1215,7 +1219,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 }
                 if !askConfirm("Press \(keys) (this often sends)?") { return ("The user said NO. Do not send.", true) }
             }
-            if low == "return" || low == "enter", let why = returnGate(text: nil) { return (why, true) }
+            let bare = low.replacingOccurrences(of: "fn+", with: "")   // fn+return is still Return
+            if bare == "return" || bare == "enter", let why = returnGate(text: nil) { return (why, true) }
             if low.replacingOccurrences(of: " ", with: "") == "cmd+shift+d", NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.mail", !recentlyApproved {
                 if stepIsPartial { return ("NOT pressed: ⇧⌘D sends the email, and the user is still speaking.", true) }
                 if !askConfirm("Send this email?") { return ("The user said NO. Do not send.", true) }
@@ -1761,7 +1766,8 @@ extension Agent {
         }
         if let b = front?.bundleIdentifier, Guardrails.terminals.contains(b) {
             let k = keys.lowercased()
-            if k.hasSuffix("return") || k.hasSuffix("enter") {
+            // ctrl+m and ctrl+j are Return to a shell.
+            if k.hasSuffix("return") || k.hasSuffix("enter") || k == "ctrl+m" || k == "ctrl+j" {
                 return "Glide doesn't run commands in a terminal. Type nothing there; tell the user the command instead."
             }
         }

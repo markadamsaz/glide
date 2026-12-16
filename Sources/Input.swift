@@ -132,9 +132,17 @@ enum Input {
         if !saved.isEmpty { pb.writeObjects(saved) }
     }
 
+    /// False when the last part of a combo isn't a key Glide knows ("cmd+comma", "pgdn").
+    static func canPress(_ combo: String) -> Bool {
+        let parts = combo.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+").map(String.init)
+        guard let last = parts.last else { return false }
+        return keyCodes[last] != nil
+    }
+
     static func key(_ combo: String, repeatCount: Int = 1) {
         let parts = combo.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+").map(String.init)
-        guard let last = parts.last, let code = keyCodes[last] ?? keyCodes[String(last.prefix(1))] else { return }
+        // No guessing from the first letter: that turned "cmd+comma" into ⌘C, "cmd+period" into ⌘P and "cmd+del" into ⌘D.
+        guard let last = parts.last, let code = keyCodes[last] else { return }
         var flags: CGEventFlags = []
         for m in parts.dropLast() {
             switch m {
