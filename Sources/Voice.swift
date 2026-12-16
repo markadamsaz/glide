@@ -32,6 +32,10 @@ final class Voice: NSObject {
     private let whisper = WhisperListener()
     private var liveApple = false
     private var appleWordsAt = Date.distantPast   // last time the on-device recognizer heard actual words
+    /// Apple's new engine (macOS 26), when it's available: used instead of the old recognizer.
+    private var modern: AnyObject?
+    private var modernOn = false
+    private var finishing = false
 
     static func requestPermissions(whisper: Bool = false, _ done: @escaping (Bool) -> Void) {
         if whisper { // Whisper needs only the mic; Speech Recognition (live words while you talk) is a bonus
@@ -83,6 +87,7 @@ final class Voice: NSObject {
                 }
             }
             guard !self.isMuted else { return }
+            if self.modernOn, #available(macOS 26.0, *), let m = self.modern as? ModernSpeech { m.feed(buf); return }
             self.lock.lock(); let r = self.request; self.lock.unlock()
             r?.append(buf)
         }
@@ -96,6 +101,28 @@ final class Voice: NSObject {
         // With Whisper, Apple's on-device recognizer still runs alongside: it's instant, so its words drive
         // acting while you talk; Whisper's transcript is what counts once you pause.
         liveApple = useWhisper && SFSpeechRecognizer.authorizationStatus() == .authorized && recognizer.isAvailable
+        if !useWhisper, #available(macOS 26.0, *) {
+            // Apple's new engine: much better at hearing what was said. Until it's ready, the old one listens.
+            beginRecognition()
+            let m = ModernSpeech()
+            modern = m
+            m.onText = { [weak self] t in self?.heard(t) }
+            Task { [weak self] in
+                let ok = await m.prepare(micFormat: fmt)
+                DispatchQueue.main.async {
+                    guard let self, self.running else { m.stop(); return }
+                    if ok {
+                        // Switch over: stop the old recognizer, from now on the new one hears everything.
+                        self.lock.lock(); self.request?.endAudio(); self.task?.cancel(); self.request = nil; self.task = nil; self.lock.unlock()
+                        self.debounce?.cancel(); self.lastText = ""
+                        self.modernOn = true
+                        Log.write("voice: Apple's new on-device speech engine is listening")
+                    } else { self.modern = nil }
+                }
+            }
+            Log.write("voice: live words while talking on")
+            return
+        }
         if !useWhisper || liveApple { beginRecognition() }
         Log.write("voice: live words while talking \(useWhisper ? (liveApple ? "on (Apple on-device)" : "off (no Speech Recognition permission)") : "on")")
     }
@@ -109,6 +136,20 @@ final class Voice: NSObject {
         lock.lock()
         request?.endAudio(); task?.cancel(); request = nil; task = nil
         lock.unlock()
+        if #available(macOS 26.0, *), let m = modern as? ModernSpeech { m.stop() }
+        modern = nil; modernOn = false
+    }
+
+    /// New engine: the whole sentence so far changed.
+    private func heard(_ text: String) {
+        guard running, modernOn, !finishing, text != lastText else { return }
+        lastText = text
+        if !text.isEmpty { appleWordsAt = Date() }
+        onPartial?(text)
+        // The newest word may still change; everything before it is settled enough to act on.
+        let words = text.split(whereSeparator: { $0.isWhitespace })
+        if words.count >= 3 { onLivePartial?(words.dropLast().joined(separator: " ")) }
+        scheduleFinish()
     }
 
     private func beginRecognition() {
@@ -156,6 +197,21 @@ final class Voice: NSObject {
 
     private func finish() {
         debounce?.cancel()
+        if modernOn, #available(macOS 26.0, *), let m = modern as? ModernSpeech {
+            // The pause ended the sentence: let the engine settle its final words, then hand them over.
+            let live = lastText
+            lastText = ""
+            guard !live.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+            finishing = true
+            m.endUtterance { [weak self] final in
+                guard let self else { return }
+                self.finishing = false
+                let text = (final.isEmpty ? live : final).trimmingCharacters(in: .whitespacesAndNewlines)
+                if text != live { self.onPartial?(text) }
+                if !text.isEmpty { self.onUtterance?(text) }
+            }
+            return
+        }
         let text = lastText.trimmingCharacters(in: .whitespacesAndNewlines)
         lock.lock()
         request?.endAudio(); task?.cancel(); request = nil; task = nil

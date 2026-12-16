@@ -27,6 +27,8 @@ enum GlideColor {
     static let ns = NSColor(srgbRed: 0.16, green: 0.50, blue: 1.0, alpha: 1)
 }
 
+enum DragPhase { case began, changed, ended }
+
 final class HUDModel: ObservableObject {
     @Published var state: AgentState = .idle
     @Published var heard = "" { didSet { heardAt = Date() } }   // live speech transcript
@@ -59,6 +61,14 @@ final class HUDModel: ObservableObject {
     var onConfirm: ((Bool) -> Void)?
     var onToggleMic: (() -> Void)?
     var onWantsTyping: (() -> Void)?
+    /// The user has control (took the mouse, or pressed Stop on the phone): the cloud is grey and Glide ignores this
+    /// Mac's mic until they click the cloud.
+    @Published var userHasControl = false
+    var dragging = false
+    var onHandBack: (() -> Void)?
+    /// Dragging the cloud or the bubble moves Glide's window: .began / .changed / .ended.
+    var onDrag: ((DragPhase) -> Void)?
+    var onResetPosition: (() -> Void)?
     /// Where the pill currently is inside the panel (for letting clicks through everywhere else).
     var pillFrame: CGRect = .zero
 
@@ -79,13 +89,17 @@ struct HUDView: View {
         VStack(spacing: 4) {
             Blob(model: m)
                 .frame(width: 66, height: 66)
-                .opacity(m.micOn ? 1 : 0.45)
-                .saturation(m.micOn ? 1 : 0.2)
+                .opacity(m.userHasControl ? 0.6 : (m.micOn ? 1 : 0.45))
+                .saturation(m.userHasControl ? 0 : (m.micOn ? 1 : 0.2))
+                .animation(.easeInOut(duration: 0.25), value: m.userHasControl)
                 .contentShape(Circle())
-                .onTapGesture { m.onToggleMic?() }
+                .gesture(drag)
+                .onTapGesture { if m.userHasControl { m.onHandBack?() } else { m.onToggleMic?() } }
                 .contextMenu { menu }
-                .help(m.micOn ? "Click to stop listening · right-click for options" : "Click to start listening · right-click for options")
+                .help(m.userHasControl ? "You have control · click to hand it back to Glide · drag to move"
+                      : m.micOn ? "Click to stop listening · drag to move · right-click for options" : "Click to start listening · drag to move · right-click for options")
             StatusPill(m: m)
+                .gesture(drag)
                 .background(GeometryReader { g in
                     Color.clear.onAppear { m.pillFrame = g.frame(in: .named("hud")) }
                         .onChange(of: g.frame(in: .named("hud"))) { _, f in m.pillFrame = f }
@@ -96,12 +110,21 @@ struct HUDView: View {
         .coordinateSpace(name: "hud")
     }
 
+    /// Hold and drag the cloud or the bubble to put Glide anywhere (a plain click still works: it needs a few points
+    /// of movement before it counts as a drag).
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { _ in m.onDrag?(m.dragging ? .changed : .began); m.dragging = true }
+            .onEnded { _ in m.onDrag?(.ended); m.dragging = false }
+    }
+
     @ViewBuilder private var menu: some View {
         Picker("Speed", selection: $settings.speed) {
             ForEach(SpeedMode.allCases) { Text($0.rawValue).tag($0) }
         }
         Button(m.micOn ? "Turn microphone off" : "Turn microphone on") { m.onToggleMic?() }
         Button("Type a request…") { m.onWantsTyping?() }
+        Button("Move back to the top") { m.onResetPosition?() }
         Divider()
         Text(String(format: "This session: $%.3f", m.cost))
         if m.lastStepMs > 0 { Text("Last step: \(m.lastStepMs) ms") }
@@ -137,6 +160,7 @@ struct StatusPill: View {
     private func status(_ now: Date) -> String {
         // Your words come first whenever you're talking, whatever Glide is doing.
         if m.micOn, m.state != .confirming, let h = heardNow(now) { return h }
+        if m.userHasControl { return "You have control · click the cloud" }
         if m.activity.hasPrefix("Stopped") { return m.activity }
         if !m.micOn, m.micBlocked, m.state == .listening || m.state == .idle { return "Mac mic off · talk through your phone" }
         if !m.micOn, m.state == .listening || m.state == .idle { return "Not listening · click the cloud" }
@@ -399,6 +423,11 @@ final class HUDController {
         host.translatesAutoresizingMaskIntoConstraints = true
         host.autoresizingMask = [.width, .height]
         model.onWantsTyping = { [weak self] in self?.focusInput() }
+        model.onDrag = { [weak self] phase in self?.drag(phase) }
+        model.onResetPosition = { [weak self] in
+            UserDefaults.standard.removeObject(forKey: "hudOrigin")
+            self?.place()
+        }
         // The window is a fixed size, so clicks on its empty parts must fall through to the app
         // underneath: only the cloud and the pill take the mouse.
         mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -422,8 +451,35 @@ final class HUDController {
         let screen = NSScreen.screens.first ?? NSScreen.main!
         let top = screen.visibleFrame.maxY + 2
         let s = HUDView.size
-        let f = NSRect(x: (screen.frame.midX - s.width / 2).rounded(), y: top - s.height, width: s.width, height: s.height)
+        var f = NSRect(x: (screen.frame.midX - s.width / 2).rounded(), y: top - s.height, width: s.width, height: s.height)
+        // Where the user dragged it last time, if that spot is still on a screen.
+        if let saved = UserDefaults.standard.array(forKey: "hudOrigin") as? [Double], saved.count == 2 {
+            let g = NSRect(x: saved[0], y: saved[1], width: s.width, height: s.height)
+            if NSScreen.screens.contains(where: { $0.frame.insetBy(dx: -40, dy: -40).contains(CGPoint(x: g.midX, y: g.maxY - 40)) }) { f = g }
+        }
         if f != panel.frame { panel.setFrame(f, display: true) }
+    }
+
+    private var dragStart: (mouse: CGPoint, origin: CGPoint)?
+
+    /// Moves the whole window with the mouse (from global mouse positions, so it can't jitter).
+    private func drag(_ phase: DragPhase) {
+        let mouse = NSEvent.mouseLocation
+        switch phase {
+        case .began:
+            dragStart = (mouse, panel.frame.origin)
+        case .changed:
+            guard let s = dragStart else { dragStart = (mouse, panel.frame.origin); return }
+            var o = CGPoint(x: s.origin.x + mouse.x - s.mouse.x, y: s.origin.y + mouse.y - s.mouse.y)
+            // Keep the cloud reachable: its top can't go above the screen it's on.
+            if let scr = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
+                o.y = min(o.y, scr.frame.maxY - panel.frame.height + 2)
+            }
+            panel.setFrameOrigin(o)
+        case .ended:
+            dragStart = nil
+            UserDefaults.standard.set([Double(panel.frame.minX), Double(panel.frame.minY)], forKey: "hudOrigin")
+        }
     }
 
     func show() {

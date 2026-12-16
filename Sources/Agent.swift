@@ -264,6 +264,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         m.onStop = { [weak self] in self?.stopSession() }
         m.onConfirm = { [weak self] ok in Log.write("confirm \(ok ? "approved" : "declined") with the bar's button"); self?.resolveConfirm(ok) }
         m.onToggleMic = { [weak self] in self?.toggleMic() }
+        m.onHandBack = { [weak self] in self?.handBack() }
         m.micBlocked = !settings.macMicAllowed
         NotificationCenter.default.addObserver(forName: .glideMacMicPolicy, object: nil, queue: .main) { [weak self] _ in
             self?.applyMacMicPolicy()
@@ -328,7 +329,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     /// Test runs: a clean slate between tasks without restarting capture. Like a fresh session for the model.
     func resetForTest() {
         haltTask()
-        stopNote = nil; heldByStop = false
+        stopNote = nil; heldByStop = false; m.set { $0.userHasControl = false }
         history = []; requests = []; inbox = []
         sendAllowance = 0; commitAllowance = 0; approvedUntil = 0
         ActionRunner.queue.async { self.drawings.removeAll() }
@@ -340,7 +341,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func haltTask(hold: Bool = false) {
         // Stop cancels the task: the next request must not pick it back up.
         stopNote = "(The user pressed STOP. The task before this is CANCELLED: don't continue any part of it, don't go back to it, unless they ask again. Do only what they say now.)\n"
-        if hold { heldByStop = true; Log.write("stopped: ignoring speech until the user resumes") }
+        if hold { heldByStop = true; m.set { $0.userHasControl = true }; Log.write("stopped: ignoring speech until the user resumes") }
         interrupt = true
         // A "Go ahead?" still waiting is answered No: otherwise it stays up after Stop and a later "yes" runs the action.
         resolveConfirm(false)
@@ -357,7 +358,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         guard heldByStop else { return }
         heldByStop = false
         Log.write("resumed (\(why))")
-        m.set { $0.activity = "" }
+        m.set { $0.activity = ""; $0.userHasControl = false; if $0.state == .paused { $0.state = .listening } }
     }
 
     /// The phone's mic was switched on or off: only one mic listens at a time.
@@ -429,7 +430,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             // A natural pause mid-sentence is often 0.6–0.9 s: wait ~1 s so one long sentence stays one request.
             // On-device words arrive as they're spoken and the model already starts on settled ones, so the pause
             // that ends a request can be short; a longer sentence that pauses mid-way just re-plans with the rest.
-            v.silenceGap = whisper ? max(1.0, self.settings.speed.silenceGap) : self.settings.speed.silenceGap
+            // Glide acts on the words while they're spoken, so ending the sentence early buys nothing: a short gap
+            // only chopped sentences in half ("Can you take out the word…" sent before the word). 0.9 s keeps a
+            // natural mid-sentence pause inside one request.
+            v.silenceGap = whisper ? max(1.0, self.settings.speed.silenceGap) : max(0.9, self.settings.speed.silenceGap)
             Log.write("voice: \(whisper ? "Whisper (\(self.settings.whisperModel))" : "Apple on-device"), gap \(v.silenceGap)s")
             v.onPartial = { [weak self] t in
                 guard let self else { return }
@@ -448,7 +452,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 }
             }
             v.onLevel = { [weak self] l in self?.m.push(level: l) }
-            v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true) }
+            v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true, macMic: true) }
             v.onLivePartial = { [weak self] t in self?.livePartial(t) }
             v.onError = { [weak self] e in self?.m.set { $0.reply = e } }
             v.heldOff = self.phoneMicOn
@@ -477,12 +481,26 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         tookOver = true
         Log.write("paused: the user moved the mouse (took over)")
         streamTask?.cancel()
-        m.set { $0.state = .paused; $0.activity = "Say or type to continue" }
+        // The user has control until they click the cloud: this Mac's mic is ignored meanwhile (so nobody in the room
+        // can start it again), the phone and typing still work.
+        heldByStop = true
+        livePending = nil; liveDelivered = nil
+        m.set { $0.state = .paused; $0.activity = ""; $0.userHasControl = true }
+    }
+
+    /// The cloud was clicked while the user had control: Glide listens again (blue).
+    func handBack() {
+        guard sessionActive else { return }
+        heldByStop = true   // so resume() runs its whole reset
+        resume("clicked the cloud")
+        if voice?.running != true, settings.macMicAllowed, !phoneMicOn { settings.voiceEnabled = true; startVoice() }
+        m.set { $0.state = .listening; $0.micOn = self.voice?.running == true || self.settings.voiceEnabled && self.settings.macMicAllowed }
+        Log.write("user handed control back: listening")
     }
 
     // MARK: input
 
-    func userInput(_ text: String, spoken: Bool) {
+    func userInput(_ text: String, spoken: Bool, macMic: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, sessionActive else { return }
         m.set { $0.heard = t }
@@ -521,6 +539,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
         if heldByStop {
+            if macMic, m.userHasControl {
+                // Only a click on the cloud gives control back from this Mac (anyone in the room could talk).
+                Log.write("ignored while the user has control: \(t)")
+                return
+            }
             if !spoken { resume("typed a request") }
             else if let r = t.range(of: #"^\W*(ok(ay)?\W+)?(hey\W+)?(glide|continue|resume|go on|keep going)\b\W*"#, options: [.regularExpression, .caseInsensitive]) {
                 resume("said \"\(t[r].trimmingCharacters(in: .whitespaces))\"")
