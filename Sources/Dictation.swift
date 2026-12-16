@@ -103,7 +103,10 @@ final class Dictation {
         var i = 0
         while i < a.count, i < b.count, a[i] == b[i] { i += 1 }
         let back = a.count - i
-        if back > 0 { Input.key("backspace", repeatCount: back); usleep(15_000) }
+        // Input.key presses at most 200 times a call: a long correction needs several, or old text is left behind.
+        var left = back
+        while left > 0 { Input.key("backspace", repeatCount: min(200, left)); left -= 200 }
+        if back > 0 { usleep(15_000) }
         if i < b.count { Input.type(String(b[i...]), fast: fast) }
         typed = target
         lastAt = CFAbsoluteTimeGetCurrent()
