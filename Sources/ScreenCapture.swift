@@ -66,7 +66,10 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         NSLog("Glide capture stopped: \(error.localizedDescription)")
+        guard stream === self.stream else { return }   // a late call from a stream already replaced: leave the new one alone
         self.stream = nil
+        clearLatest()   // no frame is better than a stale one: Glide would keep acting on a picture of the past
+        Log.write("screen capture stopped: \(error.localizedDescription)")
     }
 
     /// When the newest frame arrived (changes only when the screen does). For Glide Remote.
