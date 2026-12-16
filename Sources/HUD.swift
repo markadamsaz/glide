@@ -37,6 +37,8 @@ final class HUDModel: ObservableObject {
     @Published var cost: Double = 0
     var requestStartCost: Double = 0   // session cost when the current request began (Glide Remote shows the difference)
     @Published var micOn = true
+    /// "Use this Mac's microphone" is off in Settings.
+    @Published var micBlocked = false
     @Published var lastStepMs: Int = 0
     @Published var typing = false
     private(set) var heardAt = Date.distantPast
@@ -136,6 +138,7 @@ struct StatusPill: View {
         // Your words come first whenever you're talking, whatever Glide is doing.
         if m.micOn, m.state != .confirming, let h = heardNow(now) { return h }
         if m.activity.hasPrefix("Stopped") { return m.activity }
+        if !m.micOn, m.micBlocked, m.state == .listening || m.state == .idle { return "Mac mic off · talk through your phone" }
         if !m.micOn, m.state == .listening || m.state == .idle { return "Not listening · click the cloud" }
         if m.state == .acting, !m.activity.isEmpty { return m.activity }
         if m.state == .paused { return "Paused – you have control" }

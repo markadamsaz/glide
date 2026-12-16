@@ -242,6 +242,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         m.onStop = { [weak self] in self?.stopSession() }
         m.onConfirm = { [weak self] ok in Log.write("confirm \(ok ? "approved" : "declined") with the bar's button"); self?.resolveConfirm(ok) }
         m.onToggleMic = { [weak self] in self?.toggleMic() }
+        m.micBlocked = !settings.macMicAllowed
+        NotificationCenter.default.addObserver(forName: .glideMacMicPolicy, object: nil, queue: .main) { [weak self] _ in
+            self?.applyMacMicPolicy()
+        }
         monitor.onDoubleEscape = { [weak self] in DispatchQueue.main.async { self?.stopSession() } }
         monitor.onUserMouse = { [weak self] in DispatchQueue.main.async { self?.userTookOver() } }
         monitor.isOwnUI = { [weak self] p in self?.hud.interactiveGlobalFrame.contains(p) ?? false }
@@ -291,7 +295,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 m.set { $0.state = .error; $0.reply = "Glide needs Screen Recording permission to see your screen. Turn it on in System Settings ▸ Privacy & Security, then restart Glide." }
             }
         }
-        if settings.voiceEnabled && !noMic { startVoice() } else { m.set { $0.micOn = false } }
+        if settings.voiceEnabled && settings.macMicAllowed && !noMic { startVoice() } else { m.set { $0.micOn = false } }
+        if !settings.macMicAllowed { Log.write("Mac microphone is off in Settings: only a paired phone can talk to Glide") }
         if m.state != .error { m.set { $0.state = self.settings.voiceEnabled ? .listening : .idle } }
     }
 
@@ -337,7 +342,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func setPhoneMic(_ on: Bool) {
         phoneMicOn = on
         voice?.heldOff = on
-        Log.write("phone mic \(on ? "on: Mac mic paused" : "off: Mac mic listening")")
+        Log.write("phone mic \(on ? "on: Mac mic paused" : (settings.macMicAllowed ? "off: Mac mic listening" : "off: Mac mic stays off (Settings)"))")
         if on { resume("phone mic turned on") }
     }
 
@@ -372,10 +377,26 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    /// Settings ▸ "Use this Mac's microphone" changed: close the mic at once, or open it again if Glide is on.
+    private func applyMacMicPolicy() {
+        let allowed = settings.macMicAllowed
+        m.set { $0.micBlocked = !allowed }
+        if !allowed {
+            voice?.stop()
+            m.set { $0.micOn = false; $0.heard = "" }
+            Log.write("Mac microphone turned off in Settings: nothing in the room is heard; the phone still works")
+        } else if sessionActive, settings.voiceEnabled, !noMic {
+            Log.write("Mac microphone allowed again in Settings")
+            startVoice()
+        }
+    }
+
     private func startVoice() {
+        // The hard switch in Settings wins over everything that might turn the Mac mic on (cloud, menu, phone leaving).
+        guard settings.macMicAllowed else { m.set { $0.micOn = false }; return }
         let whisper = settings.speechEngine != "apple"
         Voice.requestPermissions(whisper: whisper) { [weak self] ok in
-            guard let self, self.sessionActive else { return }
+            guard let self, self.sessionActive, self.settings.macMicAllowed else { return }
             guard ok else {
                 self.m.set { $0.micOn = false; $0.reply = "Microphone or Speech Recognition permission is off, so type instead (or allow it in System Settings)." }
                 return
@@ -416,6 +437,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func toggleMic() {
+        if !settings.macMicAllowed {
+            // Someone at the Mac can't switch it back on from the bar: only Settings can.
+            Log.write("refused to turn on the Mac mic: it's off in Settings")
+            m.set { $0.micOn = false; $0.reply = "This Mac's microphone is off in Settings. Talk through your phone, or turn it back on in Settings." }
+            return
+        }
         if voice?.running == true { voice?.stop(); settings.voiceEnabled = false; m.set { $0.micOn = false } }
         else { settings.voiceEnabled = true; resume("mic turned on"); startVoice() }
         Log.write("mic \(voice?.running == true || settings.voiceEnabled ? "on" : "off") from the cloud/menu")

@@ -115,7 +115,11 @@ struct SettingsView: View {
                     Slider(value: $s.mouseSpeed, in: 0.25...2.0)
                     Text(String(format: "%.2g×", s.mouseSpeed)).monospacedDigit().frame(width: 40)
                 }
-                Toggle("Listen to my voice", isOn: $s.voiceEnabled)
+                Toggle("Use this Mac's microphone", isOn: $s.macMicAllowed)
+                Text(s.macMicAllowed ? "Turn off when you step away: Glide then hears nothing in the room, and only your paired phone can talk to it. The cloud button can't turn it back on, and neither can the phone disconnecting."
+                     : "Off: Glide hears nothing through this Mac. Talk to it through your paired phone (Glide Remote). Typing in the bar still works.")
+                    .font(.caption).foregroundStyle(s.macMicAllowed ? Color.secondary : Color.orange)
+                Toggle("Listen to my voice", isOn: $s.voiceEnabled).disabled(!s.macMicAllowed)
                 Toggle("Start acting while I'm still talking", isOn: $s.actWhileTalking)
                 Picker("Speech recognition", selection: $s.speechEngine) {
                     Text("Apple on-device (instant, free, private)").tag("apple")

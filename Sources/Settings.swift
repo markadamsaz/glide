@@ -1,5 +1,7 @@
 import Foundation
 
+extension Notification.Name { static let glideMacMicPolicy = Notification.Name("glideMacMicPolicy") }
+
 enum SpeedMode: String, CaseIterable, Identifiable {
     case standard = "Default"
     case fastest = "Fastest"
@@ -46,6 +48,11 @@ final class Settings: ObservableObject {
     @Published var ttsModel: String { didSet { d.set(ttsModel, forKey: "ttsModel") } }
     @Published var ttsVoice: String { didSet { d.set(ttsVoice, forKey: "ttsVoice") } }
     @Published var voiceEnabled: Bool { didSet { d.set(voiceEnabled, forKey: "voiceEnabled") } }
+    /// Off = Glide never opens this Mac's microphone: not from the cloud button, not when the phone disconnects.
+    /// Only a paired phone can talk to it. For stepping away from the Mac.
+    @Published var macMicAllowed: Bool {
+        didSet { d.set(macMicAllowed, forKey: "macMicAllowed"); NotificationCenter.default.post(name: .glideMacMicPolicy, object: nil) }
+    }
     /// 0.25 (slow, easy to follow) ... 2.0 (fast). Scales cursor glide time inversely.
     @Published var mouseSpeed: Double { didSet { d.set(mouseSpeed, forKey: "mouseSpeed") } }
     @Published var apiKey: String { didSet { Self.saveKey(apiKey) } }
@@ -64,6 +71,7 @@ final class Settings: ObservableObject {
         speed = SpeedMode(rawValue: d.string(forKey: "speed") ?? "") ?? .standard
         speakReplies = d.object(forKey: "speakReplies") as? Bool ?? false
         voiceEnabled = d.object(forKey: "voiceEnabled") as? Bool ?? true
+        macMicAllowed = d.object(forKey: "macMicAllowed") as? Bool ?? true
         ttsModel = d.string(forKey: "ttsModel") ?? "apple"
         ttsVoice = d.string(forKey: "ttsVoice") ?? ""
         mouseSpeed = d.object(forKey: "mouseSpeed") as? Double ?? 1.0
