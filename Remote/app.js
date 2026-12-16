@@ -218,6 +218,8 @@ function onText(raw) {
     case 'cur': S.cur = m; inkDirty = true; break;
     case 'pong': S.stats.rtt = now() - m.c; setDot(); break;
     case 'notice': toast(m.text, 3500); break;
+    case 'say': if (S.speak) say(m.text); break;            // no recorded voice: the phone speaks it
+    case 'hush': stopSpeech(); break;
     case 'transcribing': setHint('Understanding…'); break;
     case 'heard':
       setHint();
@@ -262,7 +264,7 @@ function renderHUD(h) {
   if (first) { S.lastReply = h.reply || ''; return; }
   if (h.reply && h.reply !== S.lastReply) {
     S.lastReply = h.reply;
-    if (S.speak && h.reply !== 'Stopped') say(h.reply);
+    // Spoken replies arrive from the Mac (its voice, or a 'say') when this phone's mic is on.
   } else if (!h.reply) S.lastReply = '';
 }
 
@@ -323,6 +325,7 @@ const viewport = $('#viewport'), stage = $('#stage');
 
 function onFrame(buf) {
   const dv = new DataView(buf);
+  if (dv.getUint8(0) === 3) { if (S.speak) playSpeech(buf.slice(1)); return; }   // Glide's voice
   if (dv.getUint8(0) !== 1) return;
   const f = { t: dv.getFloat64(1, true), seq: dv.getUint32(9, true), w: dv.getUint16(13, true), h: dv.getUint16(15, true), jpeg: new Blob([new Uint8Array(buf, 17)], { type: 'image/jpeg' }), bytes: buf.byteLength };
   S.stats.bytes += buf.byteLength;
@@ -651,7 +654,7 @@ function vadTick() {
   A.lastTick = t;
   if (!S.rec) A.floor = !A.floor ? lvl : lvl < A.floor ? A.floor * 0.9 + lvl * 0.1 : A.floor * 0.997 + lvl * 0.003;
   const thr = Math.max(0.09, A.floor * 2.2 + 0.05);
-  const speaking = ('speechSynthesis' in window && speechSynthesis.speaking);
+  const speaking = ('speechSynthesis' in window && speechSynthesis.speaking) || t < A.playingUntil;
   if (speaking) A.quietUntil = t + 400;   // don't hear Glide's own voice
   if (!S.rec) {
     if (t > A.quietUntil && lvl > thr) {
@@ -668,7 +671,7 @@ function vadTick() {
 function beginUtterance() {
   if (!S.connected || S.info.locked || S.info.screensaver) return;
   S.rec = true; A.uttStart = now(); A.lastLoud = A.uttStart; A.loudMs = 120; A.loudSince = 0;
-  speechSynthesis.cancel();
+  stopSpeech();
   send({ t: 'audio_start' });
   A.pre.forEach(onPCM); A.pre = [];
   A.srText = ''; A.srFinal = ''; A.liveSent = '';
@@ -803,18 +806,43 @@ $('#orb').addEventListener('contextmenu', (e) => e.preventDefault());
 $('#mic-denied-ok').addEventListener('click', () => { $('#mic-denied').hidden = true; $('#text').focus(); });
 
 // Spoken replies.
-let primed = false;
+// iOS only lets a page speak after a tap has "unlocked" speech once; keep trying on taps until it has.
+let speechOK = false;
 function primeSpeech() {
-  if (primed || !('speechSynthesis' in window)) return;
-  primed = true;
-  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u);
+  if (speechOK || !('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(' '); u.volume = 0;
+  u.onstart = u.onend = () => { speechOK = true; };
+  speechSynthesis.speak(u);
 }
+document.addEventListener('pointerdown', primeSpeech, true);
 function say(text) {
   if (!('speechSynthesis' in window)) return;
-  speechSynthesis.cancel();
+  stopSpeech();
   const u = new SpeechSynthesisUtterance(text);
   u.rate = 1.05; u.lang = 'en-US';
   speechSynthesis.speak(u);
+}
+
+// Glide's own voice (the one picked in Settings), played through the same audio the mic already opened,
+// so iOS lets it play without another tap. While it plays, the mic ignores it.
+A.voiceSrc = null; A.playingUntil = 0;
+async function playSpeech(ab) {
+  try {
+    if (!A.ctx) A.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (A.ctx.state !== 'running') await A.ctx.resume();
+    const buf = await A.ctx.decodeAudioData(ab);
+    stopSpeech();
+    const src = A.ctx.createBufferSource();
+    src.buffer = buf; src.connect(A.ctx.destination);
+    A.voiceSrc = src; A.playingUntil = now() + buf.duration * 1000 + 350;
+    src.onended = () => { if (A.voiceSrc === src) { A.voiceSrc = null; A.playingUntil = now() + 300; } };
+    src.start();
+  } catch (err) { diag('voice reply failed to play: ' + (err && err.name)); }
+}
+function stopSpeech() {
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (A.voiceSrc) { try { A.voiceSrc.stop(); } catch (_) { /* ignore */ } A.voiceSrc = null; }
+  A.playingUntil = 0;
 }
 
 // ---------------------------------------------------------------- controls
@@ -834,7 +862,7 @@ $('#text').addEventListener('input', () => { $('#send').disabled = !$('#text').v
 $('#send').disabled = true;
 $('#stop').addEventListener('click', () => {
   if (S.rec) endUtterance(false);
-  speechSynthesis.cancel();
+  stopSpeech();
   send({ t: 'stop' });
   buzz();
 });
@@ -850,7 +878,7 @@ $('#scrim').addEventListener('click', () => toggleMenu(false));
 $('#m-speak').checked = S.speak;
 $('#m-speak').addEventListener('change', (e) => {
   S.speak = e.target.checked; localStorage.setItem('glide.speak', S.speak ? '1' : '0');
-  if (S.speak) primeSpeech(); else speechSynthesis.cancel();
+  if (S.speak) primeSpeech(); else stopSpeech();
 });
 $('#m-unpair').addEventListener('click', () => {
   if (!confirm('Unpair this iPhone? To remove it from your Mac too, use Revoke in Glide ▸ Phone.')) return;
@@ -1018,4 +1046,4 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   }
 })();
 
-window.__glide = { S, A, showScreen, toast, renderHUD, renderInfo, layout, renderMic, updatePill, updateTalk };
+window.__glide = { S, A, onFrame, onText, showScreen, toast, renderHUD, renderInfo, layout, renderMic, updatePill, updateTalk };

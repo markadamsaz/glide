@@ -58,3 +58,31 @@ enum TargetMatch {
         return false
     }
 }
+
+/// What counts as a request at all, and whether text Glide is about to type was asked for.
+enum RequestWords {
+    private static let ackWords: Set<String> = ["mm", "mmm", "mhm", "hmm", "hm", "um", "uh", "ah", "oh", "wow", "good", "ok", "okay",
+        "cool", "nice", "great", "thanks", "thank", "you", "alright", "right", "yeah", "yep", "yes", "sure", "awesome", "perfect",
+        "got", "it", "i", "see", "all", "very", "so", "well", "fine", "neat", "sweet", "huh", "interesting"]
+
+    /// "Mmm. Good", "okay thanks", "cool": talk, not a task. Nothing to do.
+    static func isAcknowledgment(_ s: String) -> Bool {
+        let w = s.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+        return !w.isEmpty && w.count <= 5 && w.allSatisfy { ackWords.contains($0) }
+    }
+
+    private static let writeVerbs = try! NSRegularExpression(pattern:
+        #"\b(type|write|enter|fill|put|reply|respond|answer|draft|compose|message|text|email|e-mail|tell|say|ask|search|look up|google|find|send|note|add|rename|name|title|caption|post|comment|dm|paste|log ?in|sign ?in|address|url|go to|change|edit|fix|correct|update|set|make it|rewrite|reword|shorter|longer|spell|dictate|list|subject)\b"#,
+        options: [.caseInsensitive])
+
+    /// Typing is fine when the user asked for writing of some kind, or when most of the typed words are theirs.
+    /// Text lifted off the screen ("Wait, why does it say…") with neither is refused.
+    static func typingAsked(request: String, typed: String) -> Bool {
+        if writeVerbs.firstMatch(in: request, range: NSRange(request.startIndex..., in: request)) != nil { return true }
+        let words = typed.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 3 }
+        guard !words.isEmpty else { return true }   // a number or a letter or two: harmless
+        let req = request.lowercased()
+        let hits = words.filter { req.contains($0) }.count
+        return Double(hits) / Double(words.count) >= 0.5
+    }
+}

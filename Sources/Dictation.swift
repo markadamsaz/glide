@@ -136,10 +136,12 @@ struct LastTyped {
 /// Is the user just talking to Glide, or asking a plain question, rather than asking it to do something on the Mac?
 /// For these Glide answers in its bubble and doesn't touch the screen.
 enum Intent {
-    case chat, question, task
+    case chat, question, screenQuestion, task
 
     static func of(_ raw: String) -> Intent {
-        let s = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        var s = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        // "Hmm, what about…", "So is this…": the question starts after the filler.
+        if let r = s.range(of: #"^((hmm+|mm+|um+|uh+|so|and|okay|ok|well|oh|alright)[ ,.]+)+"#, options: .regularExpression) { s.removeSubrange(r) }
         guard !s.isEmpty else { return .chat }
         func has(_ p: String) -> Bool { s.range(of: p, options: .regularExpression) != nil }
         // Talking to Glide itself.
@@ -151,6 +153,10 @@ enum Intent {
         let screen = #"\b(this|that|these|those|here|there|screen|page|window|tab|app|my|mine|i'm|i am|button|field|email|emailed|texted|messaged|called|sent|inbox|calendar|meeting|file|folder|today|tonight|tomorrow|yesterday|week)\b"#
         let questionStart = #"^(who|what|what's|whats|when|where|why|which|whose|how many|how much|how old|how long|how far|how big|how tall|is|are|was|were|did|does|do|can|could|would|will|should|tell me)\b"#
         if has(questionStart) && !has(action) && !has(screen) { return .question }
+        // A question about what's on screen ("what about that one?", "what is this?") with no action asked for:
+        // look and answer (pointing is fine), but don't click, type or open anything.
+        if has(#"^(what|what's|whats|which|who|whose|is|are|isn't|does|why)\b"#) && !has(action)
+            && !has(#"\b(my|me|i|inbox|calendar|email|emailed|texted|messaged|called|sent|meeting|file|folder|today|tonight|tomorrow|yesterday|week)\b"#) { return .screenQuestion }
         return .task
     }
 }

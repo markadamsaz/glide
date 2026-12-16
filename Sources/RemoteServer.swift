@@ -290,6 +290,19 @@ final class RemoteServer: ObservableObject {
         }
     }
 
+    /// Glide's spoken reply, played on the phone(s) whose mic is on: the recorded voice, or the text for the
+    /// phone to speak itself when there's no audio.
+    func sendSpeech(audio: Data?, text: String) {
+        q.async {
+            for c in self.clients.values where c.micOn {
+                if let audio { c.sendBinary(Data([3]) + audio) } else { c.sendText(self.json(["t": "say", "text": text])) }
+            }
+        }
+    }
+
+    /// Stop talking on the phones (Stop pressed).
+    func hush() { q.async { for c in self.clients.values { c.sendText(self.json(["t": "hush"])) } } }
+
     /// Only one mic listens: while any paired phone has its mic on, the Mac's mic stays quiet.
     private func syncPhoneMic() {
         let on = clients.values.contains { $0.micOn }

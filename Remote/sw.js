@@ -1,5 +1,5 @@
 // Caches only the app shell so Glide opens instantly and offline. Never caches the screen, the WebSocket or /api.
-const VERSION = 'glide-remote-v5';
+const VERSION = 'glide-remote-v6';
 const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/audio-worklet.js', '/manifest.webmanifest',
   '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png'];
 

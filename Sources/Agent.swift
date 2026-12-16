@@ -80,6 +80,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     }
     // Chat or a plain question: answer in the bubble, don't touch the screen (flagLock).
     private var _talkOnly = false
+    /// A question about the screen: Glide may look and point, never click, type or open.
+    var lookOnly: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _lookOnly }
+        set { flagLock.lock(); _lookOnly = newValue; flagLock.unlock() }
+    }
+    private var _lookOnly = false
     var talkOnly: Bool {
         get { flagLock.lock(); defer { flagLock.unlock() }; return _talkOnly }
         set { flagLock.lock(); _talkOnly = newValue; flagLock.unlock() }
@@ -289,6 +295,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
         inbox = []; livePending = nil; liveDelivered = nil; finalAfterLive = false
         tts.stopSpeaking(at: .immediate); CloudSpeaker.shared.stop()
+        phoneSpeech?.cancel(); RemoteServer.shared.hush()
         let held = heldByStop
         m.set { $0.state = .listening; $0.reply = ""; $0.activity = held ? "Stopped · tap the mic or say “Glide…” to go on" : "Stopped" }
     }
@@ -445,6 +452,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             Log.write("dropped duplicate request (heard twice): \(t)")
             return
         }
+        // "Mmm. Good", "okay thanks": a remark, not a task (unless Glide just asked a question).
+        if spoken, !dictating, RequestWords.isAcknowledgment(t), !m.reply.hasSuffix("?") {
+            Log.write("just a remark, nothing to do: \(t)")
+            m.set { $0.heard = t; $0.state = .listening }
+            return
+        }
         lastRequest = (t, nowT)
         if spoken, dictating, finishDictation(t) { return }
         // Each request carries its own sends: a "send" that was never used can't send something later.
@@ -453,8 +466,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         commitAllowance = min(3, commitAllowance + Guardrails.commitRequests(in: t))
         let intent = Intent.of(t)
         noteAsk(t)
-        talkOnly = intent != .task
-        if intent != .task { Log.write("intent: \(intent) (answer only, no screen actions)") }
+        talkOnly = intent == .chat || intent == .question
+        lookOnly = intent == .screenQuestion
+        if talkOnly { Log.write("intent: \(intent) (answer only, no screen actions)") }
+        if lookOnly { Log.write("intent: question about the screen (look, point and answer; no clicks or typing)") }
         saidSinceUser = []; repeatSigs = []
         // A new request: whatever Glide said for the last one is out of date, so the pill shows what's happening now.
         m.set { $0.reply = ""; $0.activity = "" }
@@ -502,7 +517,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         guard sessionActive, !heldByStop, settings.actWhileTalking, m.state != .paused else { return }
         // A question or chat ("can you hear me", "who was…") is answered once they finish, never acted on early.
         if Intent.of(t) != .task, livePending == nil, liveDelivered == nil { return }
-        talkOnly = false
+        talkOnly = false; lookOnly = false
         let words = t.split(whereSeparator: { $0.isWhitespace })
         // One or two words ("go on", "can you") say nothing yet; acting on them means guessing.
         guard words.count >= 3 else { return }
@@ -908,6 +923,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             Log.write("held mid-sentence: \(call.name) (the user is still speaking)")
             return ("NOT done: the user is still speaking. While they talk you may only open apps or sites they named (open_app/open_url) or start `dictate`. Clicks, typing and keys wait until they finish; their finished words come next. Reply with no more tools now.", true)
         }
+        if lookOnly, ["open_app", "open_url", "click", "type", "key", "drag", "dictate"].contains(call.name) {
+            Log.write("refused \(call.name): the user asked a question about the screen")
+            return ("NOT done: the user asked a QUESTION about what's on screen, not for an action. Answer it in one or two short lines with `say` (you may draw to point at what you mean), then call `done`. If you think they want you to do something, ask them in a few words instead.", false)
+        }
         if talkOnly, ["open_app", "open_url", "click", "type", "key", "drag", "scroll", "move", "dictate"].contains(call.name) {
             Log.write("refused \(call.name): the user is only talking or asking a question")
             return ("NOT done: the user is just talking to you or asking a question, not asking you to operate the Mac. Answer it yourself in ONE short line with `say` (from what you know, or what you can already see), then call `done`. Don't open, click or type anything.", false)
@@ -1090,6 +1109,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 return ("NOT typed: \(why)", false)
             }
             if let why = keyboardBlocked() { return (why, false) }
+            if !RequestWords.typingAsked(request: lastRequest.text, typed: text) {
+                // Words the user never asked for (often read off the screen): don't put them anywhere.
+                batchAbort = true
+                Log.write("GUARD refused unasked typing: \"\(text.prefix(60))\" for request \"\(lastRequest.text.prefix(60))\"")
+                return ("NOT typed: the user didn't ask you to write anything, and these aren't their words. Never type text you read on the screen. Do only what they asked; if it's unclear, ask in a few words.", true)
+            }
             if text.contains("\n"), Guardrails.returnRisk() == .send {
                 // In a chat box a new line sends: never let typed text send by itself.
                 text = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
@@ -1296,6 +1321,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             noteSaid(text)
             m.set { $0.reply = text }
             speak(text)
+            // Asked the user something: wait for the answer instead of carrying on with a guess.
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") {
+                Log.write("   asked the user a question: waiting for the answer")
+                return ("said it. You asked the user a question, so stop here and wait for their answer.", true)
+            }
             return ("said it", false)
 
         case "remember":
@@ -1481,9 +1511,30 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         return Double(a.intersection(b).count) / Double(min(a.count, b.count))
     }
 
+    private var phoneSpeech: Task<Void, Never>?
+
     private func speak(_ text: String) {
         guard settings.speakReplies, !text.isEmpty else { return }
         let model = settings.ttsModel, voiceName = settings.ttsVoice, key = settings.apiKey
+        if phoneMicOn {
+            // You're talking into the phone: the answer comes out of the phone, not the Mac's speakers.
+            phoneSpeech?.cancel()
+            guard model != "apple", !model.isEmpty, !key.isEmpty else { RemoteServer.shared.sendSpeech(audio: nil, text: text); return }
+            phoneSpeech = Task {
+                do {
+                    let t0 = CFAbsoluteTimeGetCurrent()
+                    let audio = try await CloudSpeaker.fetch(text: text, model: model, voice: voiceName, key: key)
+                    if Task.isCancelled { return }
+                    Log.write("voice reply to phone: \(audio.count / 1024) KB in \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)) ms")
+                    RemoteServer.shared.sendSpeech(audio: audio, text: text)
+                } catch {
+                    if Task.isCancelled { return }
+                    Log.write("voice reply to phone failed (\(error.localizedDescription)): phone speaks it itself")
+                    RemoteServer.shared.sendSpeech(audio: nil, text: text)
+                }
+            }
+            return
+        }
         DispatchQueue.main.async {
             self.voice?.muted = true   // don't hear itself
             let apple = {
@@ -1812,7 +1863,7 @@ extension Agent {
                 }
                 guard let note else { self.userInput(final, spoken: true); return } // dictation had already ended
                 self.commitAllowance = min(3, self.commitAllowance + Guardrails.commitRequests(in: final))
-                self.talkOnly = false
+                self.talkOnly = false; self.lookOnly = Intent.of(final) == .screenQuestion
                 self.liveDelivered = nil; self.livePending = nil
                 self.finalAfterLive = true
                 self.inbox.append(final + "\n" + note)

@@ -16,8 +16,12 @@ enum LogicTest {
             ("Open Safari", .task), ("Can you open Safari", .task), ("Can you send this message to Claude for me?", .task),
             ("What's on my screen?", .task), ("Add lead.", .task), ("Who emailed me today?", .task),
             ("How do I forget a wifi network", .task), ("Go to my iMessage and send a message to Garrett", .task),
-            ("Save lead.", .task), ("What does this button do", .task), ("Tyler from Santan Brewing", .task),
+            ("Save lead.", .task), ("What does this button do", .screenQuestion), ("Tyler from Santan Brewing", .task),
         ]
+        let more: [(String, Intent)] = [("Hmm, what about that one", .screenQuestion), ("What is this?", .screenQuestion),
+            ("Is that the right button?", .screenQuestion), ("What do you see on my screen?", .task), ("Can you click that one", .task),
+            ("Open that one", .task), ("Okay, go to my inbox", .task), ("What's 12 times 12?", .question)]
+        for (s, want) in more { check(Intent.of(s) == want, "intent \"\(s)\" -> \(want) (got \(Intent.of(s)))") }
         for (s, want) in intents { check(Intent.of(s) == want, "intent \"\(s)\" -> \(want) (got \(Intent.of(s)))") }
 
         // Asking to save/submit counts; dictating details does not.
@@ -86,6 +90,14 @@ enum LogicTest {
             ("Type hi there and send it, then type see you later but don't send that one", 1), ("Send it and then send the other one too", 2),
         ]
         for (t, n) in sends { check(Guardrails.sendRequests(in: t) == n, "send words in \"\(t)\" = \(n) (got \(Guardrails.sendRequests(in: t)))") }
+
+        // Remarks aren't tasks; typing must be asked for.
+        for t in ["Mmm. Good", "okay thanks", "Cool.", "Yeah, nice", "Hmm"] { check(RequestWords.isAcknowledgment(t), "remark: \(t)") }
+        for t in ["Okay, go to my inbox", "Good, now send it", "Can you go to Chrome?"] { check(!RequestWords.isAcknowledgment(t), "not a remark: \(t)") }
+        check(!RequestWords.typingAsked(request: "Mmm. Good", typed: "Wait, why does it say \"Now working in glide\" below the file list?"), "screen text refused")
+        check(RequestWords.typingAsked(request: "Write a note saying I'll be late", typed: "I'll be late tonight, sorry!"), "write verb allows")
+        check(RequestWords.typingAsked(request: "Now go to my spam.", typed: "in:spam"), "own words allow")
+        check(RequestWords.typingAsked(request: "Open Safari and go to wikipedia.org", typed: "wikipedia.org"), "url allowed")
 
         // Click targets: the words it meant vs. the words under the pointer.
         let targets: [(String, String?, Bool?)] = [
