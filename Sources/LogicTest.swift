@@ -76,6 +76,7 @@ enum LogicTest {
             ("Yes please", .approve), ("Glide go ahead", .approve), ("Do it", .approve),
             ("No", .decline), ("No, don't send it", .decline), ("Wait", .decline), ("Hold on", .decline), ("Cancel", .decline),
             ("Don't", .decline), ("Not yet", .decline), ("Okay wait", .decline), ("Never mind", .decline),
+            ("I'm not sure", .decline), ("Absolutely not", .decline), ("That isn't right", .decline), ("I can’t confirm that", .decline),
             ("Um", .unclear), ("Uh", .unclear), ("Now please", .unclear), ("Click the second one", .unclear),
         ]
         for (s, want) in answers { check(ConfirmWords.classify(s) == want, "answer \"\(s)\" -> \(want) (got \(ConfirmWords.classify(s)))") }

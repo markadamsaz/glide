@@ -4,7 +4,9 @@ import Foundation
 enum ConfirmWords {
     enum Answer: Equatable { case approve, decline, unclear }
 
-    private static let no = #"\b(no|nope|nah|don'?t|do not|cancel|stop|wait|hold on|hang on|not yet|never ?mind|negative)\b"#
+    // "not" and any "…n't" count as a no: "I'm not sure", "absolutely not", "that isn't right" and "I can't confirm that"
+    // each contain a yes word ("sure", "absolutely", "that's right", "confirm") and used to approve.
+    private static let no = #"\b(no|not|nope|nah|\w+n't|don'?t|do not|cancel|stop|wait|hold on|hang on|not yet|never ?mind|negative)\b"#
     private static let yes = #"\b(yes|yeah|yep|yup|ya|sure|ok|okay|o\.k\.|alright|all right|go ahead|go for it|do it|send it|send|save it|save|submit( it)?|post it|confirm(ed)?|approved?|please do|proceed|correct|that'?s right|sounds good|absolutely|definitely|perfect|yes please)\b"#
 
     /// "Alright, go ahead", "um yes", "Yeah send it" approve; "no", "wait", "don't send it" decline (a no always wins).
