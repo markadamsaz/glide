@@ -28,7 +28,12 @@ final class OverlayController {
 
     init() {
         let screen = NSScreen.screens.first ?? NSScreen.main!
-        window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        // A non-activating panel, like the cloud's: a plain window is hidden whenever another app is full screen
+        // (Chrome full screen made Glide's cursor and drawings invisible while it clicked).
+        let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        window = panel
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false

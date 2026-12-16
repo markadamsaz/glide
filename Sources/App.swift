@@ -219,6 +219,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for line in t.split(separator: "\n").map(String.init) {
                 if line == "#stop" { self.agent.haltTask(hold: true) }   // the phone's Stop button
                 else if line == "#reset" { self.agent.resetForTest() }
+                else if line == "#pair" {   // a pairing code for testing Glide Remote (dev inbox only)
+                    let c = RemoteServer.shared.auth.newPairingCode()
+                    try? c.code.write(to: Settings.supportDir.appendingPathComponent("dev-pair.txt"), atomically: true, encoding: .utf8)
+                }
                 else if line == "#cursor" {   // Glide's own cursor: fly to two spots and ring (no clicks)
                     let o = self.agent.overlay
                     DispatchQueue.global().async {
