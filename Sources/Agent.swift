@@ -292,6 +292,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         stopNote = "(The user pressed STOP. The task before this is CANCELLED: don't continue any part of it, don't go back to it, unless they ask again. Do only what they say now.)\n"
         if hold { heldByStop = true; Log.write("stopped: ignoring speech until the user resumes") }
         interrupt = true
+        // A "Go ahead?" still waiting is answered No: otherwise it stays up after Stop and a later "yes" runs the action.
+        resolveConfirm(false)
         streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
         inbox = []; livePending = nil; liveDelivered = nil; finalAfterLive = false
         tts.stopSpeaking(at: .immediate); CloudSpeaker.shared.stop()
