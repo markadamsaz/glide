@@ -83,6 +83,7 @@ enum LogicTest {
             ("Can you type to Claude and say what is going on", 0), ("Type hi to Claude and send it", 1), ("send it", 1),
             ("Tell him I'm running late", 0), ("Type it but don't send it", 0), ("press enter", 1), ("Send the first one", 1),
             ("Write the message without sending", 0),
+            ("Type hi there and send it, then type see you later but don't send that one", 1), ("Send it and then send the other one too", 2),
         ]
         for (t, n) in sends { check(Guardrails.sendRequests(in: t) == n, "send words in \"\(t)\" = \(n) (got \(Guardrails.sendRequests(in: t)))") }
 

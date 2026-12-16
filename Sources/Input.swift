@@ -88,7 +88,10 @@ enum Input {
     static func type(_ text: String, fast: Bool) {
         let lines = text.components(separatedBy: "\n")
         for (i, line) in lines.enumerated() {
-            if line.count > 40 { paste(line) } else { typeChunk(line, fast: fast) }
+            // Several characters per key event can land out of order in web pages ("are we stillr tomorrow on fo"),
+            // so anything longer than a few words goes in by paste, in one piece. Calculator only takes keys.
+            let calc = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator"
+            if line.count > 24 && !calc { paste(line) } else { typeChunk(line, fast: fast) }
             if i < lines.count - 1 { key("return") }
         }
     }

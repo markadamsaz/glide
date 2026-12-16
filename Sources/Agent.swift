@@ -54,6 +54,19 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var phoneMicOn = false
     // Each time the user says send / submit / press enter, one message may be sent with Return (flagLock).
     private var _sendAllowance = 0
+    /// Times Return was held back in this request: twice means stop and tell the user, not retry.
+    var sendHolds: Int {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _sendHolds }
+        set { flagLock.lock(); _sendHolds = newValue; flagLock.unlock() }
+    }
+    private var _sendHolds = 0
+    /// Screen actions taken for the current request: a "done" that claims work with none taken is refused once.
+    var actionsThisRequest: Int {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _actions }
+        set { flagLock.lock(); _actions = newValue; flagLock.unlock() }
+    }
+    private var _actions = 0
+    private var doneClaimRefused = false
     var sendAllowance: Int {
         get { flagLock.lock(); defer { flagLock.unlock() }; return _sendAllowance }
         set { flagLock.lock(); _sendAllowance = newValue; flagLock.unlock() }
@@ -108,6 +121,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var screenMoved = false
     private var lastSettleMs = 0
     private var repeatSigs: [String] = []
+    /// Told to the model with the next request after Stop, so it doesn't resume what was stopped.
+    private var stopNote: String? {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _stopNote }
+        set { flagLock.lock(); _stopNote = newValue; flagLock.unlock() }
+    }
+    private var _stopNote: String?
     /// An app or page was opened since the last look: its controls may still be loading.
     private var openedSinceLook = false
 
@@ -263,6 +282,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Stops what Glide is doing right now but keeps listening.
     func haltTask(hold: Bool = false) {
+        // Stop cancels the task: the next request must not pick it back up.
+        stopNote = "(The user pressed STOP. The task before this is CANCELLED: don't continue any part of it, don't go back to it, unless they ask again. Do only what they say now.)\n"
         if hold { heldByStop = true; Log.write("stopped: ignoring speech until the user resumes") }
         interrupt = true
         streamTask?.cancel(); loopTask?.cancel(); loopTask = nil
@@ -406,7 +427,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             else if let r = t.range(of: #"^\W*(ok(ay)?\W+)?(hey\W+)?(glide|continue|resume|go on|keep going)\b\W*"#, options: [.regularExpression, .caseInsensitive]) {
                 resume("said \"\(t[r].trimmingCharacters(in: .whitespaces))\"")
                 let rest = String(t[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if rest.isEmpty { return }   // just "Glide": listening again, nothing to do yet
+                if rest.isEmpty {
+                    // "Continue" / "keep going" picks the stopped task back up; just "Glide" only listens again.
+                    if t.range(of: #"\b(continue|resume|go on|keep going)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                        stopNote = "(The user stopped the task earlier and now said to carry on: continue it from where things are now.)\n"
+                    } else { return }
+                }
             } else {
                 Log.write("ignored while stopped: \(t)")
                 return
@@ -421,7 +447,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
         lastRequest = (t, nowT)
         if spoken, dictating, finishDictation(t) { return }
-        sendAllowance = min(3, sendAllowance + Guardrails.sendRequests(in: t))
+        // Each request carries its own sends: a "send" that was never used can't send something later.
+        sendAllowance = min(3, Guardrails.sendRequests(in: t)); sendHolds = 0
+        actionsThisRequest = 0; doneClaimRefused = false
         commitAllowance = min(3, commitAllowance + Guardrails.commitRequests(in: t))
         let intent = Intent.of(t)
         noteAsk(t)
@@ -555,6 +583,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let lookMs = Int((CFAbsoluteTimeGetCurrent() - tLook) * 1000)
             var text = ""
             if wasTakeover { text += "(The user grabbed the mouse for a moment, so things may have changed.)\n" }
+            if !newWords.isEmpty, let note = stopNote { text += note; stopNote = nil }
             if !newWords.isEmpty {
                 if afterLive {
                     text += "USER FINISHED SPEAKING. Whole request: \(newWords.joined(separator: " … "))\n"
@@ -626,9 +655,25 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 }
                 history.append(asst)
                 // Loop breaker: the same actions three turns running means it isn't working.
-                let sig = res.toolCalls.map { $0.name + $0.arguments.replacingOccurrences(of: " ", with: "") }.sorted().joined(separator: "|")
-                repeatSigs.append(sig); if repeatSigs.count > 3 { repeatSigs.removeFirst() }
-                let looping = repeatSigs.count == 3 && Set(repeatSigs).count == 1 && !sig.isEmpty
+                // Compare what the actions do, not how they're written (argument order, element ids, replace flags).
+                let sig = res.toolCalls.map { c -> String in
+                    var a = (try? JSONSerialization.jsonObject(with: Data(c.arguments.utf8))) as? [String: Any] ?? [:]
+                    for k in ["element", "replace", "submit", "continues"] { a[k] = nil }
+                    let d = (try? JSONSerialization.data(withJSONObject: a, options: [.sortedKeys])) ?? Data()
+                    return c.name + (String(data: d, encoding: .utf8) ?? "")
+                }.sorted().joined(separator: "|")
+                repeatSigs.append(sig); if repeatSigs.count > 5 { repeatSigs.removeFirst() }
+                let same = repeatSigs.reversed().prefix { $0 == sig }.count
+                let looping = same == 3 && !sig.isEmpty && !sig.hasPrefix("wait")
+                if same >= 5 && !sig.hasPrefix("wait") {
+                    // Still repeating after being told: stop rather than hammer the screen.
+                    for c in res.toolCalls { history.append(["role": "tool", "tool_call_id": c.id, "content": runner.result(for: c.id)]) }
+                    repeatSigs.removeAll()
+                    let msg = "I kept trying the same thing and it didn't work, so I stopped. Tell me what to try."
+                    Log.write("ended: same actions 5 times: \(sig.prefix(120))")
+                    noteSaid(msg); m.set { $0.reply = msg; $0.state = .idle }; speak(msg)
+                    return
+                }
                 for (i, c) in res.toolCalls.enumerated() {
                     var r = runner.result(for: c.id)
                     if looping && i == res.toolCalls.count - 1 {
@@ -666,6 +711,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 return
             }
             if !sessionActive { return }
+            if sendHolds >= 2 {
+                // It keeps reaching for Return the user didn't allow: stop and say where things stand.
+                sendHolds = 0
+                let msg = "It's typed in the box. Say “send” when you want it sent."
+                Log.write("ended: Return held twice")
+                noteSaid(msg); m.set { $0.reply = msg; $0.state = .idle }; speak(msg)
+                return
+            }
             let paused = await MainActor.run { self.m.state == .paused }
             if paused { return }
             let pendingWords = await MainActor.run { !self.inbox.isEmpty || self.livePending != nil }
@@ -1042,9 +1095,14 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 text = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
             }
             var held = ""
+            var endAfter = false
             if submitAfter, let why = returnGate(text: text) {
-                if why.hasPrefix("NOT ") || why.hasPrefix("The user") { return (why, true) }
-                submitAfter = false; held = why
+                if why.hasPrefix("NOT ") { return (why, true) }
+                if why.hasPrefix("The user") {
+                    // "No" to sending isn't "no" to the words: type them, leave them unsent, and stop.
+                    held = " (NOT sent: the user said no. It's in the box, unsent. Stop here.)"; endAfter = true
+                } else { held = why }
+                submitAfter = false
             }
             act("Typing")
             let replace = (a["replace"] as? Bool) == true
@@ -1053,13 +1111,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator" {
                     Input.key("escape", repeatCount: 2)   // Calculator ignores ⌘A; Esc Esc = All Clear
                 } else { Input.key("cmd+a") }
-                usleep(30_000)
+                usleep(50_000)
             }
             Input.type(text, fast: speed == .fastest)
             noteTyped(text, replace: replace)
             let check = Self.verifyTyped(text) // read it back, like Freefall's verify step
             if submitAfter { Input.key("return"); lastTyped = LastTyped() }
-            return ("typed \(text.count) characters" + check + held, false)
+            return ("typed \(text.count) characters" + check + held, endAfter)
 
         case "dictate":
             ensureTargetFocused()
@@ -1160,7 +1218,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             guard let url = Self.makeURL(raw) else { return ("error: \"\(raw)\" isn't a web address, app link or folder path", false) }
             // No existence check here: touching ~/Documents or ~/Downloads would make macOS ask the user to give Glide
             // access to them. Finder opens the folder itself; NSWorkspace reports failure if it can't.
-            let appName = (a["app"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            var appName = (a["app"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            // The user named a browser ("open Safari and go to…"): use it even if the model left it out.
+            if appName.isEmpty, url.scheme?.hasPrefix("http") == true {
+                let said = lastRequest.text.lowercased()
+                for (word, app) in [("safari", "Safari"), ("chrome", "Google Chrome"), ("firefox", "Firefox"), ("arc", "Arc"), ("edge", "Microsoft Edge"), ("brave", "Brave Browser")]
+                where said.range(of: "\\b\(word)\\b", options: .regularExpression) != nil {
+                    if Self.appInstalled(app) { appName = app; break }
+                }
+            }
             act("Opening \(url.host ?? url.lastPathComponent)")
             let before = NSWorkspace.shared.frontmostApplication?.processIdentifier
             if !appName.isEmpty {
@@ -1251,6 +1317,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "done":
             let summary = a["summary"] as? String ?? ""
+            // Claiming work that wasn't done ("Opened apple.com…" with nothing opened) is refused, once per request.
+            if !summary.isEmpty, actionsThisRequest == 0, !doneClaimRefused,
+               summary.range(of: #"^\W*(already|it'?s already|nothing|no |not |couldn'?t|can'?t|i can'?t|i couldn'?t)"#, options: [.regularExpression, .caseInsensitive]) == nil {
+                doneClaimRefused = true
+                Log.write("   done refused: claims \"\(summary.prefix(80))\" but nothing was done for this request")
+                return ("NOT finished: you haven't done anything for this request yet, so you can't report it done. Look at the screen and do it now. If it truly is already done as asked, call done with a summary starting \"Already\".", false)
+            }
             if !summary.isEmpty {
                 if let why = repeatReason(summary) {
                     Log.write("   done summary kept quiet (\(why))") // the pill already shows what it said
@@ -1468,6 +1541,7 @@ final class ActionRunner {
             let acting: Set<String> = ["open_app", "open_url", "click", "type", "key", "drag", "scroll", "move"]
             let failed = r.hasPrefix("error") || r.hasPrefix("NOT ") || r.hasPrefix("asked macOS") || r.hasPrefix("skipped")
             if acting.contains(call.name), failed { self.hadError = true }
+            if !failed, acting.contains(call.name) || ["dictate", "draw"].contains(call.name) { self.agent.actionsThisRequest += 1 }
             if !failed, ActionRunner.needsLook(call) { self.actedUnseen = self.actedUnseen ?? ActionRunner.describe(call) }
             if fin { self.finished = true }
         }
@@ -1505,8 +1579,23 @@ extension Notification.Name {
 
 extension Agent {
     /// Reads the focused field back after typing. Empty when the app doesn't expose its text (that's fine).
+    static func appInstalled(_ name: String) -> Bool {
+        ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications", "/System/Volumes/Preboot/Cryptexes/App/System/Applications"]
+            .contains { FileManager.default.fileExists(atPath: "\($0)/\(name).app") }
+    }
+
     static func verifyTyped(_ text: String) -> String {
-        usleep(60_000)
+        // Web fields update a beat after the keys: re-read for up to ~0.4 s before calling it wrong.
+        var out = ""
+        for i in 0..<7 {
+            usleep(60_000)
+            out = readTyped(text, log: i == 6)
+            if !out.hasPrefix(". WARNING") { return out }
+        }
+        return out
+    }
+
+    private static func readTyped(_ text: String, log: Bool) -> String {
         let sys = AXUIElementCreateSystemWide()
         var f: CFTypeRef?
         guard AXUIElementCopyAttributeValue(sys, "AXFocusedUIElement" as CFString, &f) == .success, let f else { return "" }
@@ -1528,7 +1617,7 @@ extension Agent {
             return " (checked: it's in the field)"
         }
         let shown = value.count > 80 ? String(value.suffix(80)) : value
-        Log.write("   type check FAILED: field shows \"\(shown)\"")
+        if log { Log.write("   type check FAILED: field shows \"\(shown)\"") }
         return ". WARNING: the focused field now shows \"\(shown)\", which doesn't contain what you typed. Look and fix it."
     }
 }
@@ -1758,6 +1847,7 @@ extension Agent {
             // Never send on its own: only after the user says send / submit / press enter, and then ask once first.
             guard sendAllowance > 0 else {
                 Log.write("GUARD held Return: it would send and the user hasn't said to send")
+                sendHolds += 1
                 return text == nil
                     ? "NOT pressed: Return here sends the message, and the user hasn't said to send it. Leave the text in the box and wait for them to say \"send\"."
                     : " (did NOT press Return: it would send the message, and the user hasn't said to send. Leave it in the box and wait.)"

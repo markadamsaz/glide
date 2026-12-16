@@ -44,9 +44,10 @@ enum Guardrails {
     /// How many times the user asked to send (so Return in a chat box may send once per ask).
     static func sendRequests(in s: String) -> Int {
         let n = sendVerbs.numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s))
-        // "don't send", "not send yet", "without sending" are the opposite.
-        if s.range(of: #"\b(don'?t|do not|not|never|without)\s+(\w+\s+)?(send|submit|post)"#, options: [.regularExpression, .caseInsensitive]) != nil { return 0 }
-        return n
+        // "don't send", "not send yet", "without sending" each cancel one.
+        let neg = try! NSRegularExpression(pattern: #"\b(don'?t|do not|not|never|without)\s+(\w+\s+)?(send|submit|post)"#, options: [.caseInsensitive])
+        let m = neg.numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s))
+        return max(0, n - m)
     }
 
     /// Apps where Return in a big text area is a new line (documents, notes, code), not "send".
