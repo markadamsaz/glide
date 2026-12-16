@@ -465,6 +465,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         actionsThisRequest = 0; doneClaimRefused = false
         commitAllowance = min(3, commitAllowance + Guardrails.commitRequests(in: t))
         let intent = Intent.of(t)
+        // "No, I said…", "wait, I meant…": a correction. Whatever it was doing for the misheard words is dropped.
+        if t.range(of: #"^\W*(no|nope|wait|i said|that's not what|i meant|i'm asking|i mean)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            stopNote = "(The user is CORRECTING you: what you were doing was wrong. Drop it completely, including any half-done typing or clicking, and do only what they say now.)\n"
+            Log.write("correction: dropping the previous plan")
+        }
         noteAsk(t)
         talkOnly = intent == .chat || intent == .question
         lookOnly = intent == .screenQuestion
@@ -517,7 +522,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         guard sessionActive, !heldByStop, settings.actWhileTalking, m.state != .paused else { return }
         // A question or chat ("can you hear me", "who was…") is answered once they finish, never acted on early.
         if Intent.of(t) != .task, livePending == nil, liveDelivered == nil { return }
-        talkOnly = false; lookOnly = false
+        // Only a new request clears "just answering": more words mid-answer mustn't switch the guards off.
+        if loopTask == nil { talkOnly = false; lookOnly = false }
         let words = t.split(whereSeparator: { $0.isWhitespace })
         // One or two words ("go on", "can you") say nothing yet; acting on them means guessing.
         guard words.count >= 3 else { return }
@@ -998,7 +1004,17 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 Log.write("GUARD refused click “\(label ?? "")”: \(why)")
                 return ("NOT clicked: \(why)", false)
             }
-            if isSensitive(label) && !recentlyApproved {
+            if let l = label, l.count <= 30, l.range(of: #"^\W*(send|send now|send message|reply|post|tweet)\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+               sendAllowance <= 0 {
+                // A Send button sends just like Return: only after the user says "send".
+                sendHolds += 1
+                Log.write("GUARD held Send click “\(l)”: the user hasn't said to send")
+                return ("NOT clicked: \"\(l)\" sends the message, and the user hasn't said to send. Leave it and wait for them to say \"send\".", true)
+            }
+            if let l = label, l.range(of: #"^\W*(send|send now|send message|reply|post|tweet)\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil, sendAllowance > 0, !stepIsPartial {
+                if !askConfirm("Send it?") { return ("The user said NO. Do not send it.", true) }
+                sendAllowance -= 1
+            } else if isSensitive(label) && !recentlyApproved {
                 if stepIsPartial {
                     Log.write("refused mid-sentence: click “\(label ?? "")”")
                     return ("NOT clicked: \"\(label ?? "")\" needs the user's OK, and they are still speaking. Wait until they finish.", true)

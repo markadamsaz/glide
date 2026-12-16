@@ -339,6 +339,10 @@ final class RemoteServer: ObservableObject {
                 Log.write("remote: whisper error \(error.localizedDescription)")
             }
             if text.isEmpty { text = fallback }   // on-phone recognizer's words if Whisper had nothing
+            else if SpeechPick.choose(whisper: text, phone: fallback) != text {
+                Log.write("remote: whisper heard another language (\(text.prefix(60))); using the phone's words")
+                text = fallback
+            }
             let final = text
             self.q.async {
                 if final.isEmpty { c.sendText(self.json(["t": "heard", "text": "", "empty": true])); return }

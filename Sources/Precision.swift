@@ -14,6 +14,8 @@ enum ConfirmWords {
         // Only the start counts: "yes" buried in a long sentence about something else isn't an answer.
         let head = low.split(whereSeparator: { $0.isWhitespace }).prefix(8).joined(separator: " ")
         if head.range(of: no, options: .regularExpression) != nil { return .decline }
+        // "Alright, ready?" is a question back, not a yes.
+        if low.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") { return .unclear }
         if head.range(of: yes, options: .regularExpression) != nil { return .approve }
         return .unclear
     }
@@ -84,5 +86,19 @@ enum RequestWords {
         let req = request.lowercased()
         let hits = words.filter { req.contains($0) }.count
         return Double(hits) / Double(words.count) >= 0.5
+    }
+}
+
+/// Whisper sometimes invents words in another language from noisy phone audio ("Amaskinjö, hvað sýn?").
+/// When that happens and the phone's own recognizer heard English, trust the phone.
+enum SpeechPick {
+    static func looksForeign(_ s: String) -> Bool {
+        let odd = s.unicodeScalars.filter { $0.properties.isAlphabetic && ($0.value > 0x24F || "ðþæøåöäüßñ".unicodeScalars.contains($0)) }.count
+        return odd >= 2
+    }
+    static func choose(whisper: String, phone: String) -> String {
+        let p = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !p.isEmpty, looksForeign(whisper), !looksForeign(p) { return p }
+        return whisper
     }
 }

@@ -91,6 +91,11 @@ enum LogicTest {
         ]
         for (t, n) in sends { check(Guardrails.sendRequests(in: t) == n, "send words in \"\(t)\" = \(n) (got \(Guardrails.sendRequests(in: t)))") }
 
+        check(ConfirmWords.classify("Alright, ready?") == .unclear, "a question back isn't a yes")
+        check(ConfirmWords.classify("Alright, go ahead") == .approve, "alright go ahead approves")
+        check(SpeechPick.choose(whisper: "No, I said, did Claude say that the changes are live? Amaskinjö, hvað sýn?", phone: "I said did Claude say that the changes are live") == "I said did Claude say that the changes are live", "foreign whisper replaced")
+        check(SpeechPick.choose(whisper: "Open my inbox", phone: "open my in box") == "Open my inbox", "good whisper kept")
+        check(Intent.of("No, I said, did Claude say that the changes are live?") == .screenQuestion, "correction question is a screen question")
         // Remarks aren't tasks; typing must be asked for.
         for t in ["Mmm. Good", "okay thanks", "Cool.", "Yeah, nice", "Hmm"] { check(RequestWords.isAcknowledgment(t), "remark: \(t)") }
         for t in ["Okay, go to my inbox", "Good, now send it", "Can you go to Chrome?"] { check(!RequestWords.isAcknowledgment(t), "not a remark: \(t)") }

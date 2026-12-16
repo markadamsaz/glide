@@ -141,7 +141,7 @@ enum Intent {
     static func of(_ raw: String) -> Intent {
         var s = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         // "Hmm, what about…", "So is this…": the question starts after the filler.
-        if let r = s.range(of: #"^((hmm+|mm+|um+|uh+|so|and|okay|ok|well|oh|alright)[ ,.]+)+"#, options: .regularExpression) { s.removeSubrange(r) }
+        if let r = s.range(of: #"^((hmm+|mm+|um+|uh+|so|and|okay|ok|well|oh|alright|no|nope|i said|i'm asking|i am asking|i mean)[ ,.]+)+"#, options: .regularExpression) { s.removeSubrange(r) }
         guard !s.isEmpty else { return .chat }
         func has(_ p: String) -> Bool { s.range(of: p, options: .regularExpression) != nil }
         // Talking to Glide itself.
@@ -155,7 +155,7 @@ enum Intent {
         if has(questionStart) && !has(action) && !has(screen) { return .question }
         // A question about what's on screen ("what about that one?", "what is this?") with no action asked for:
         // look and answer (pointing is fine), but don't click, type or open anything.
-        if has(#"^(what|what's|whats|which|who|whose|is|are|isn't|does|why)\b"#) && !has(action)
+        if has(#"^(what|what's|whats|which|who|whose|is|are|isn't|does|did|has|have|why)\b"#) && !has(action)
             && !has(#"\b(my|me|i|inbox|calendar|email|emailed|texted|messaged|called|sent|meeting|file|folder|today|tonight|tomorrow|yesterday|week)\b"#) { return .screenQuestion }
         return .task
     }
