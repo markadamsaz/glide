@@ -245,7 +245,9 @@ final class RemoteServer: ObservableObject {
             guard let j = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any], let t = j["t"] as? String else { return }
             switch t {
             case "view":
-                c.width = min(1600, max(320, Int((j["w"] as? Double ?? 390) * (j["dpr"] as? Double ?? 2))))
+                // Clamp before converting: Int(...) traps on infinity or a huge number (w: 1e300).
+                let px = (j["w"] as? Double ?? 390) * (j["dpr"] as? Double ?? 2)
+                c.width = px.isFinite ? Int(min(1600, max(320, px))) : 1170
                 c.visible = j["visible"] as? Bool ?? true
                 if c.visible { c.lastSentFrame = 0; c.lastSentJPEG = nil } // resend the current frame when it comes back
             case "ack":
