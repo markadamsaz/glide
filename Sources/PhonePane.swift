@@ -181,7 +181,7 @@ struct PhonePane: View {
     private var tsColor: Color {
         switch ts.state { case .connected: return .green; case .loggedOut, .stopped: return .orange; default: return .secondary }
     }
-    private func reload() { devices = RemoteServer.shared.auth.devices.sorted { $0.created > $1.created } }
+    private func reload() { devices = RemoteServer.shared.auth.deviceList.sorted { $0.created > $1.created } }
 
     private func card<C: View>(@ViewBuilder _ c: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 10, content: c)

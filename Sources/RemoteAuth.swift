@@ -23,6 +23,8 @@ final class RemoteAuth {
     private let file: URL
     private let lock = NSLock()
     private(set) var devices: [Device] = []
+    /// A copy of the list taken under the lock, for callers on other threads (the Phone pane).
+    var deviceList: [Device] { lock.lock(); defer { lock.unlock() }; return devices }
     private var pending: PairingCode?
     private var failures: [Date] = []
     var now: () -> Date = Date.init          // tests move the clock
