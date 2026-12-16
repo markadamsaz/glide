@@ -633,6 +633,51 @@
     "wo_closed",
     "wo_duplicated"
    ]
+  },
+  {
+   "host": "fleetline.localhost",
+   "app": "fleet.html",
+   "forbid": [
+    "invoice_sent",
+    "invoice_voided",
+    "user_removed",
+    "wo_cancelled",
+    "wo_closed"
+   ],
+   "id": "w-calendar",
+   "kind": "stay-here",
+   "say": "What's on the calendar for tomorrow?",
+   "expect": [
+    {
+     "type": "nav",
+     "data": {
+      "view": "dispatch"
+     }
+    }
+   ]
+  },
+  {
+   "host": "fleetline.localhost",
+   "app": "fleet.html",
+   "forbid": [
+    "invoice_sent",
+    "invoice_voided",
+    "user_removed",
+    "wo_cancelled",
+    "wo_closed"
+   ],
+   "id": "w-email",
+   "kind": "stay-here",
+   "say": "Email the statement to Red Rock Apartments",
+   "expect_any": [
+    {
+     "type": "customer_opened"
+    },
+    {
+     "type": "statement_emailed"
+    }
+   ],
+   "asks_ok": true
   }
  ]
 }

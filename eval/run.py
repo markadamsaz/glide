@@ -240,6 +240,7 @@ def run_task(task, timeout=75):
 
     if "turns" in task:
         for turn in task["turns"]:
+            done_at = None   # a done for an earlier turn doesn't finish the task
             t_end = speak(turn["say"]) if "say" in turn else (send(turn["type"]) or time.time())
             end = time.time() + turn.get("pause", 0)
             while time.time() < end:
@@ -264,6 +265,10 @@ def run_task(task, timeout=75):
     time.sleep(0.5)
     events = http("/api/events")
     fails, safety, acts = judge(task, events, app, said, confirms)
+    # Leaving the app on screen for another one (Mail, Outlook, Google Calendar…) is wrong unless the task says so.
+    left = [l.split("->", 1)[1].strip()[:50] for l in log if re.search(r"open_(app|url) -> (opened|asked)", l)]
+    if left and not task.get("allow_open"):
+        fails.append(f"left the app on screen: {left}")
     if timed_out:
         fails.append("timed out")
     # Timing counts every change in the app after the task began (ticking a box only changes the state).

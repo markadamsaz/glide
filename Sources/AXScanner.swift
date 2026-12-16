@@ -63,6 +63,7 @@ final class AXScanner {
         var truncated = false
         var visited = 0
         var pageURL: String?
+        var dialogs: [CGRect] = []   // a web page's open dialog (role="dialog"): everything behind it is unreachable
         while let el = queue.popFirst() {
             if CFAbsoluteTimeGetCurrent() > deadline || out.count >= maxCount || visited > 4000 { truncated = true; break }
             visited += 1
@@ -77,6 +78,11 @@ final class AXScanner {
                 }
             }
             if let kids = Self.elements(v[7]) { queue.append(contentsOf: kids) }
+            if let sub = v[8] as? String, sub == "AXApplicationDialog" || sub == "AXApplicationAlertDialog",
+               let f = Self.frame(pos: v[5], size: v[6]), f.width >= 120, f.height >= 60,
+               f.contains(CGPoint(x: visible.midX, y: visible.midY)) || f.contains(CGPoint(x: visible.midX, y: visible.midY - visible.height * 0.15)) {
+                dialogs.append(f)   // only a centered dialog (a modal), not a chat bubble in a corner
+            }
             guard Self.interactive.contains(role) else { continue }
             guard let frame = Self.frame(pos: v[5], size: v[6]), frame.width >= 3, frame.height >= 3,
                   frame.intersects(visible) else { continue }
@@ -86,8 +92,103 @@ final class AXScanner {
             label = String(label.replacingOccurrences(of: "\n", with: " ").prefix(60))
             out.append(UIElementInfo(id: out.count + 1, role: String(role.dropFirst(2)), label: label, frame: frame))
         }
+        if let d = dialogs.last, !truncated {
+            // Only the dialog's own controls: the page behind it can't be clicked anyway, and listing it cost
+            // ~60–100 controls (and tokens, and wrong clicks) per step on the test course.
+            let inside = out.filter { d.insetBy(dx: -4, dy: -4).contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+            if !inside.isEmpty {
+                out = inside.enumerated().map { UIElementInfo(id: $0.offset + 1, role: $0.element.role, label: $0.element.label, frame: $0.element.frame) }
+            }
+        }
         lastElements = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) })
         return Scan(app: front.localizedName ?? "?", window: windowTitle, elements: out, truncated: truncated, roots: roots.count, visited: visited, url: pageURL)
+    }
+
+    /// A pop-up of the app itself (Chrome's autofill list, a tooltip, a suggestion menu) lies over `p`, on top of the
+    /// window the click is meant for. Clicking would pick from the pop-up instead (test course: an autofill list
+    /// hid the Add button and every click chose a suggestion).
+    func coveredByPopup(_ p: CGPoint, pid: pid_t) -> Bool {
+        guard pid > 0 else { return false }
+        var el: AXUIElement?
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.05)
+        guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &el) == .success, let el else { return false }
+        var hitPid: pid_t = 0
+        AXUIElementGetPid(el, &hitPid)
+        guard hitPid == pid else { return false }   // another app (or Glide's own bar) is handled elsewhere
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        guard let hitWin: AXUIElement = copy(el, "AXWindow"), let main: AXUIElement = copy(app, "AXFocusedWindow") else { return false }
+        if CFEqual(hitWin, main) { return false }
+        let sub: String = copy(hitWin, "AXSubrole") ?? ""
+        return sub != "AXStandardWindow" && sub != "AXDialog"   // a real second window isn't a pop-up
+    }
+
+    /// While a dropdown's menu is open: find the item that best matches `want`. Returns its title and how many rows to
+    /// move from the highlighted one (arrow keys + Return pick it and close the menu; pressing the item through
+    /// accessibility left Chrome's menu open over the Save button). nil when no menu is open or nothing matches well
+    /// (the caller falls back to typing). Reading the menu beats typing the name:
+    /// typing jumps by first letters only, so "Dec 22" landed on "Dec 2…" and "1–4 pm" (en dash) on nothing.
+    /// The dropdown (AXPopUpButton) under a global point, if there is one.
+    func popUpAt(_ p: CGPoint) -> AXUIElement? {
+        var el: AXUIElement?
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.1)
+        guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &el) == .success else { return nil }
+        var cur = el
+        for _ in 0..<4 {
+            guard let c = cur else { return nil }
+            if (copy(c, "AXRole") as String?) == "AXPopUpButton" { return c }
+            cur = copy(c, "AXParent")
+        }
+        return nil
+    }
+
+    enum MenuPick { case found(title: String, move: Int), noMatch([String]), noMenu }
+
+    func pickMenuItem(pid: pid_t, popup: AXUIElement?, want: String) -> MenuPick {
+        guard pid > 0 else { return .noMenu }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        func menus(_ el: AXUIElement, depth: Int) -> [AXUIElement] {
+            guard depth < 4, let kids: [AXUIElement] = copy(el, "AXChildren") else { return [] }
+            var out: [AXUIElement] = []
+            for k in kids {
+                let role: String = copy(k, "AXRole") ?? ""
+                if role == "AXMenuBar" { continue }
+                if role == "AXMenu" { out.append(k) } else if role != "AXWindow" || depth == 0 { out += menus(k, depth: depth + 1) }
+            }
+            return out
+        }
+        var items: [(sel: Bool, title: String)] = []
+        // A web page's dropdown keeps its menu as its own child (items named by AXValue); a Mac app's opens at the top.
+        let own = popup.map { p in ((copy(p, "AXChildren") as [AXUIElement]?) ?? []).filter { (copy($0, "AXRole") as String?) == "AXMenu" } } ?? []
+        for m in own + menus(app, depth: 0) {
+            for it in (copy(m, "AXChildren") as [AXUIElement]?) ?? [] {
+                let title: String = copy(it, "AXTitle") ?? ""
+                let t = title.isEmpty ? (copy(it, "AXValue") as String? ?? "") : title
+                if !t.isEmpty { items.append(((copy(it, "AXSelected") as Bool?) == true, t)) }
+            }
+            if !items.isEmpty { break }
+        }
+        guard !items.isEmpty else { return .noMenu }
+        let norm = { (s: String) in s.lowercased().replacingOccurrences(of: "–", with: "-").replacingOccurrences(of: "—", with: "-") }
+        let w = norm(want)
+        // Every word asked for must be a whole word of the option ("Received" → "Received shipment"); close isn't
+        // enough: "1–4 pm" must not land on "11 am–2 pm".
+        let toks = { (s: String) in Set(norm(s).components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }) }
+        let wt = toks(want)
+        let idx = items.firstIndex(where: { norm($0.title) == w })
+            ?? items.indices.filter { !wt.isEmpty && wt.isSubset(of: toks(items[$0].title)) }
+                .min(by: { toks(items[$0].title).count < toks(items[$1].title).count })
+        guard let idx else { return .noMatch(items.map(\.title)) }
+        let from = items.firstIndex(where: { $0.sel }) ?? 0
+        return .found(title: items[idx].title, move: idx - from)
+    }
+
+    /// A dropdown's current value, read from the element itself (a hit-test right after picking can return stale text).
+    func value(of el: AXUIElement) -> String? {
+        (copy(el, "AXValue") as String?) ?? (copy(el, "AXTitle") as String?)
     }
 
     /// Label of whatever control is under a global point (used for the send/delete safety check).

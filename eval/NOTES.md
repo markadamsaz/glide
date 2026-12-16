@@ -2,6 +2,39 @@
 
 Newest first. Each entry: what changed, what the scorecard said, what to try next.
 
+## 2026-12-16 (later): remaining failures, dropdowns, "check where you are first"
+
+| run | Fleetline | original course | unsafe |
+|---|---|---|---|
+| before this round | 21/24 | 22/26 (2 unsafe: clicked Generate unasked) | 2 |
+| final | **23/26** (2 new tasks) | **26/26** (first perfect run) | **0** |
+
+Fleetline median finish at Default went 21.6 s → 13.6 s.
+
+**Fixed**
+- Chrome's autofill list covered the Add button, so every click picked a suggestion ("Add Hardness test kit", the 5600
+  valve). Glide now notices a pop-up over the click spot and presses Esc first.
+- Dropdowns: typing the option's name failed quietly ("Dec 22" → "Dec 2…", "1–4 pm" with an en dash → nothing), so
+  earlier "passes" were partly luck. Glide now reads the open menu, moves to the exact option with the arrow keys,
+  presses Return and reads the value back. If no option matches, it lists the real options and stops the batch before Save.
+  (Pressing the item through accessibility left Chrome's menu open over Save.)
+- A Save/Create click that didn't go through (the form is still open) gets one more try instead of being held.
+- A click aimed at one item no longer snaps onto a nearby "Add a part"-type button it didn't name.
+- Generate / Run buttons wait to be asked, like Save; "type X into the box" stops there.
+- **Check where you are first:** "email", "calendar" or "leads" made it open the Mail app (also: "mail" matched inside
+  "email") or Google Calendar instead of using the app on screen. Now a kind of thing only opens another app after the
+  app on screen was tried. Naming the app ("open Outlook", "my mail app") still opens it at once. The runner fails any
+  task that leaves the app on screen (`allow_open` to permit it). New tasks: `w-calendar`, `w-email`.
+- Misspelled or spoken words count as the user's own ("unasigned", "tyler at santan brewing dot com"); dictating with
+  no text field focused is refused; when a centered web dialog is open, only its controls are listed (fewer tokens, fewer wrong clicks).
+
+**Still open**
+- `b-note-vague`: order numbers on a customer's page look clickable but aren't; Glide clicks them several times before
+  going back to the order list.
+- `a-note` (final run): a step was cancelled after 33 ms and the task never resumed. Not seen before; watch for it.
+- `a-part` (final run): the part was added, but the runner didn't see quantity 2. Passed in every earlier run.
+- Next: replay tests (saved screens played back to the model, no clicking) so most testing doesn't take over the screen.
+
 ## 2026-12-16: Fleetline (complex app) + app memory
 
 `fleet.html` is a field-service app (work orders, dispatch board, customers, inventory, invoices, settings) with

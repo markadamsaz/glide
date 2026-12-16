@@ -141,7 +141,8 @@ enum LogicTest {
                        ("Add two 40 pound bags of salt to work order 1049", 2), ("on dispatch move 1057 over to Jordan", 2),
                        ("New lead Tyler Brooks from Santan Brewing", 0), ("his email is tyler at santan brewing dot com", 0),
                        ("Change the phone number to 602 555 1234", 0), ("type 480 into the phone field", 0), ("Show me Kevin's scheduled work orders", 0),
-                       ("What notes are on work order 1057?", 0)] {
+                       ("What notes are on work order 1057?", 0), ("Why aren't you clicking the Winter Special prompt?", 0),
+                       ("Select Marcus Bell, write pool salt discount in the generator and click Generate Emails", 1)] {
             check(Guardrails.commitRequests(in: t) == n, "commit asked in \"\(t)\" = \(n) (got \(Guardrails.commitRequests(in: t)))")
         }
         // App memory: which app a screen is, and what it may store.
@@ -152,6 +153,18 @@ enum LogicTest {
         check(AppMemory.same("Assign: ⋯ on row → Assign technician… → Save assignment", "assign — ⋯ on row, Assign technician, Save assignment"), "same app note in other words")
         check(!AppMemory.same("Add a part: Parts tab → Find a part → ＋ item", "Add a note: Notes tab → Write a note → Save note"), "different app notes")
         check(AppMemory.looksSecret("login password: hunter22") && AppMemory.looksSecret("card 4111111111111111") && !AppMemory.looksSecret("Settings → Users tab → Remove"), "app notes refuse secrets")
+        check(!Agent.namedByName("open the email from verizon", "Mail") && !Agent.namedByName("check my calendar for friday", "calendar.google.com")
+              && !Agent.namedByName("add a lead for joe", "Calendar"), "a kind of thing doesn't name an app (look on screen first)")
+        check(Agent.namedByName("go to my mail app", "Mail") && Agent.namedByName("open outlook", "Microsoft Outlook")
+              && Agent.namedByName("check google calendar", "calendar.google.com") && Agent.namedByName("open apple mail", "Mail"), "naming the app opens it")
+        check(!Agent.namedIn("open the email from verizon", "Mail"), "\"email\" doesn't name the Mail app")
+        check(Agent.namedIn("open mail and find dana", "Mail") && Agent.namedIn("check my emails in outlook", "Microsoft Outlook"), "naming an app still works")
+        check(RequestWords.typingAsked(request: "show unasigned orders", typed: "unassigned"), "a misspelled word still counts as the user's")
+        check(RequestWords.typingAsked(request: "his email is tyler at santan brewing dot com", typed: "tyler@santanbrewing.com"), "a spoken email counts as the user's")
+        check(!RequestWords.typingAsked(request: "open work order 1042", typed: "WO-1049 Thornton gate code"), "words read off the screen still don't")
+        check(Guardrails.matches(Guardrails.commitLabels, "Generate Emails") && Guardrails.matches(Guardrails.commitLabels, "Run report"), "Generate / Run buttons wait to be asked")
+        check(TargetMatch.coverage(target: "Add 5600 control valve", label: "Add a part") < 0.5, "a click meant for one part never snaps to the \"Add a part\" heading")
+        check(TargetMatch.coverage(target: "Add Control valve 5600SXT", label: "+ Control valve 5600SXT VLV-5600 · 5 on hand") >= 0.5, "a click still snaps to its own item")
         print(fails == 0 ? "ALL PASS" : "\(fails) FAILED")
         return fails == 0
     }

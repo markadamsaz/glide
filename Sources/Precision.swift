@@ -103,8 +103,28 @@ enum RequestWords {
         let words = typed.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 3 }
         guard !words.isEmpty else { return true }   // a number or a letter or two: harmless
         let req = request.lowercased()
-        let hits = words.filter { req.contains($0) }.count
+        let squashed = req.filter { $0.isLetter || $0.isNumber }   // "santan brewing dot com" holds "santanbrewing"
+        let reqWords = req.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        // A word counts when the user said it, even misspelled ("unasigned" → "unassigned").
+        func said(_ w: String) -> Bool {
+            if req.contains(w) || squashed.contains(w) { return true }
+            guard w.count >= 5 else { return false }
+            return reqWords.contains { abs($0.count - w.count) <= 2 && editDistance($0, w) <= (w.count >= 8 ? 2 : 1) }
+        }
+        let hits = words.filter(said).count
         return Double(hits) / Double(words.count) >= 0.5
+    }
+
+    static func editDistance(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        if a.isEmpty || b.isEmpty { return max(a.count, b.count) }
+        var prev = Array(0...b.count)
+        for i in 1...a.count {
+            var cur = [i] + Array(repeating: 0, count: b.count)
+            for j in 1...b.count { cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)) }
+            prev = cur
+        }
+        return prev[b.count]
     }
 }
 

@@ -88,7 +88,19 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     }
     private var approvedUntil: CFAbsoluteTime = 0
     // Commit gate: each time the user asks to save/submit/create, one commit button may be pressed (flagLock).
+    /// Opening another app for a request that only named a kind of thing was put off once (look on screen first).
+    var openDeferred = false
     private var _commitAllowance = 0
+    /// The last Save/Create-type button clicked for this request, and whether its one retry was used.
+    private var _lastCommitLabel: String?, _commitRetried = false
+    var lastCommitLabel: String? {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _lastCommitLabel }
+        set { flagLock.lock(); _lastCommitLabel = newValue; flagLock.unlock() }
+    }
+    var commitRetried: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return _commitRetried }
+        set { flagLock.lock(); _commitRetried = newValue; flagLock.unlock() }
+    }
     var commitAllowance: Int {
         get { flagLock.lock(); defer { flagLock.unlock() }; return _commitAllowance }
         set { flagLock.lock(); _commitAllowance = newValue; flagLock.unlock() }
@@ -542,8 +554,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         if spoken, dictating, finishDictation(t) { return }
         // Each request carries its own sends: a "send" that was never used can't send something later.
         sendAllowance = min(3, Guardrails.sendRequests(in: t)); sendHolds = 0
-        actionsThisRequest = 0; doneClaimRefused = false
+        actionsThisRequest = 0; doneClaimRefused = false; openDeferred = false
         commitAllowance = min(3, commitAllowance + Guardrails.commitRequests(in: t))
+        commitRetried = false; lastCommitLabel = nil
         let intent = Intent.of(t)
         // "No, I said…", "wait, I meant…": a correction. Whatever it was doing for the misheard words is dropped.
         if t.range(of: #"^\W*(no|nope|wait|i said|that's not what|i meant|i'm asking|i mean)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
@@ -1168,11 +1181,20 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 if !askConfirm("Click “\(label ?? "this")”?") { return ("The user said NO to clicking \"\(label ?? "")\". Do not do it; ask what they want instead.", true) }
             } else if Guardrails.matches(Guardrails.commitLabels, label), (label?.count ?? 99) <= 40, !recentlyApproved {
                 // Save / Submit / Create / Add: filling a form is fine, committing it is the user's call.
+                let retry = !stepIsPartial && commitAllowance <= 0 && !commitRetried && lastCommitLabel != nil
+                    && lastCommitLabel == label && ax.lastElements.values.contains { $0.label == label }
+                if retry {
+                    // The last click on this same button didn't go through (the form is still open, e.g. a field was
+                    // missing): one more try, once per request.
+                    commitRetried = true; commitAllowance += 1
+                    Log.write("   “\(label ?? "")” is still on screen, so the last click on it didn't go through: one more try")
+                }
                 if stepIsPartial || commitAllowance <= 0 {
                     Log.write("GUARD held commit click “\(label ?? "")” (user hasn't asked to save/submit)")
                     return ("NOT clicked: \"\(label ?? "")\" saves/submits/creates, and the user hasn't told you to do that yet. They are probably still giving details. Leave the form open exactly as it is, say nothing, and wait. Click it only after they say save / submit / create / done.", true)
                 }
                 commitAllowance -= 1
+                lastCommitLabel = label
             }
             if shouldSkip { return ("skipped: interrupted by the user", false) }
             if let prompt = systemPrompt(at: p) {
@@ -1197,6 +1219,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 }
             }
             act("Clicking \(label.map { "“\($0.prefix(30))”" } ?? "")")
+            if ax.coveredByPopup(p, pid: expectedPID) {
+                // Esc closes only the pop-up (autofill, suggestions); the page underneath doesn't get it.
+                Input.key("escape")
+                usleep(120_000)
+                Log.write("   a pop-up covered the click spot: pressed Esc to close it first")
+                if ax.coveredByPopup(p, pid: expectedPID) {
+                    return ("NOT clicked: a pop-up (suggestions, autofill or a tooltip) still covers that spot. Look at the screen and close it first.", false)
+                }
+            }
             avoidHUD(p)
             overlay.ripple(at: p)
             let before = capture.signature()
@@ -1269,19 +1300,46 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         case "type":
             ensureTargetFocused()
             if let id = num("element").map({ Int($0) }), let e = ax.lastElements[id], e.role == "PopUpButton" {
-                // A dropdown: open it, type the option's name (macOS and Chrome jump to it) and press Return.
+                // A dropdown: open it, find the option in its menu and move to it with the arrow keys (or type its name).
                 let want = (a["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !want.isEmpty, want.count <= 60, !want.contains("\n") else { return ("error: give the option's name as text", false) }
                 let p = CGPoint(x: e.frame.midX, y: e.frame.midY)
                 avoidHUD(p)
+                let popEl = ax.popUpAt(p)
                 Input.click(at: p, glide: glide)
                 hud.setClickThrough(false)
-                usleep(250_000)
-                Input.type(String(want.prefix(20)), fast: false)   // key presses: a menu jumps by what is typed
-                usleep(120_000)
-                Input.key("return")
-                usleep(150_000)
-                let now = ax.labelAt(p) ?? ""
+                var pick = AXScanner.MenuPick.noMenu
+                for _ in 0..<8 {   // the menu takes a moment to open
+                    usleep(100_000)
+                    pick = ax.pickMenuItem(pid: expectedPID, popup: popEl, want: want)
+                    if case .noMenu = pick { continue }
+                    break
+                }
+                switch pick {
+                case .found(let title, let move):
+                    for _ in 0..<min(abs(move), 60) { Input.key(move > 0 ? "down" : "up"); usleep(25_000) }
+                    Input.key("return")
+                    Log.write("   dropdown: moved \(move) to “\(title)”")
+                case .noMatch(let options):
+                    Input.key("escape")   // leave it as it was
+                    Log.write("   dropdown: no option matches “\(want)”")
+                    batchAbort = true   // never go on to Save/Create with a field left wrong
+                    return ("NOT picked: the \"\(e.label)\" dropdown has no option like \"\(want)\". Its options are: \(options.prefix(30).map { "\"\($0)\"" }.joined(separator: ", ")). Pick the one that means what the user said (type its exact text), or ask if none does.", false)
+                case .noMenu:
+                    // No readable menu: type the name, the menu jumps to it.
+                    Input.type(String(want.prefix(20)), fast: false)
+                    usleep(120_000)
+                    Input.key("return")
+                    Log.write("   dropdown: typed the name")
+                }
+                var now = ""
+                for _ in 0..<6 {   // the page takes a moment to show the new value
+                    usleep(100_000)
+                    now = popEl.flatMap { ax.value(of: $0) } ?? ax.labelAt(p) ?? ""
+                    if case .found(let title, _) = pick, now.lowercased().contains(title.lowercased()) { break }
+                    if case .noMenu = pick { break }
+                }
+                if case .found(let title, _) = pick, !now.isEmpty, !now.lowercased().contains(title.lowercased()) { batchAbort = true }
                 Log.write("   picked “\(want.prefix(40))” in dropdown “\(e.label.prefix(30))”: now shows “\(now.prefix(40))”")
                 return ("picked \"\(want)\" in the \"\(e.label)\" dropdown; it now shows \"\(now.prefix(60))\". If that isn't the option you wanted, look and pick again", false)
             }
@@ -1307,7 +1365,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 return ("NOT typed: \(why)", false)
             }
             if let why = keyboardBlocked() { return (why, false) }
-            if !RequestWords.typingAsked(request: lastRequest.text, typed: text) {
+            // The user's words from this request and the last few minutes (details often come in several sentences).
+            if !RequestWords.typingAsked(request: ([lastRequest.text] + recentAsks).joined(separator: " "), typed: text) {
                 // Words the user never asked for (often read off the screen): don't put them anywhere.
                 batchAbort = true
                 Log.write("GUARD refused unasked typing: \"\(text.prefix(60))\" for request \"\(lastRequest.text.prefix(60))\"")
@@ -1348,6 +1407,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let text = (a["text"] as? String ?? "").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             if let why = typingForbidden(text) { batchAbort = true; return ("NOT typed: \(why)", false) }
             if let why = keyboardBlocked() { return (why, false) }
+            let focus = Guardrails.focusedRole().role
+            if !["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea"].contains(focus) {
+                // Nothing to write into: the words would go nowhere (or trigger shortcuts).
+                Log.write("   dictate: no text field has focus (\(focus))")
+                return ("NOT typed: no text field has focus. Use `type` with the field's element id (Glide clicks it first).", false)
+            }
             act("Writing what you say")
             let prefixed = continuation(text, explicit: (a["continues"] as? Bool) == true)
             if prefixed.count > text.count { Input.type(String(prefixed.dropLast(text.count)), fast: true) }
@@ -2001,7 +2066,17 @@ extension Agent {
         // Finished words: only open an app or site the user asked for (now or in the last few minutes), or one a
         // memory note ties to their words. Anything else is a guess (it once invented a HubSpot link).
         let asks = recentAsks.map { $0.lowercased() }
-        if asks.isEmpty || asks.contains(where: { Self.namedIn($0, target) || Self.genericOK($0, target) }) { return nil }
+        if asks.isEmpty || asks.contains(where: { Self.namedByName($0, target) }) { return nil }
+        if asks.contains(where: { Self.namedIn($0, target) || Self.genericOK($0, target) }) {
+            // Only a kind of thing was said ("email", "calendar", "leads"): that usually means the app already on
+            // screen (a CRM's calendar tab, a web mail page). Look there first; open another app only once that was tried.
+            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+            let nothingOpen = ["com.apple.finder", "com.apple.loginwindow", Bundle.main.bundleIdentifier ?? "-"].contains(front)
+            if nothingOpen || actionsThisRequest > 0 || openDeferred { return nil }
+            openDeferred = true
+            Log.write("GUARD deferred open \(target): try the app on screen first")
+            return "NOT opened yet: the user didn't name \"\(target)\", only what they want. First do it in the app that's already on screen: look at its sidebar, tabs, menus and search box for it. Open \"\(target)\" only if it really isn't in this app."
+        }
         let askWords = Set(asks.flatMap { $0.components(separatedBy: CharacterSet.letters.inverted) }.filter { $0.count >= 4 })
         for note in Memory.shared.notes.map({ $0.text.lowercased() }) where Self.namedIn(note, target) {
             let nw = Set(note.components(separatedBy: CharacterSet.letters.inverted).filter { $0.count >= 4 })
@@ -2032,6 +2107,22 @@ extension Agent {
         return false
     }
 
+    /// The user named this app or site itself ("Outlook", "Google Calendar", "my mail app"), not just a kind of
+    /// thing ("email", "calendar") that the app on screen may well have.
+    static func namedByName(_ heard: String, _ target: String) -> Bool {
+        let generic: Set<String> = ["mail", "email", "calendar", "contacts", "contact", "notes", "note", "messages", "message", "reminders",
+                                    "phone", "facetime", "photos", "music", "maps", "map", "weather", "calculator", "finder", "textedit",
+                                    "leads", "inbox", "settings", "system", "preferences", "app", "apple", "http", "https", "www", "com", "net", "org"]
+        let t = target.lowercased()
+        if t.hasPrefix("mailto:") || t.hasPrefix("maps:") || t.hasPrefix("~") || t.hasPrefix("/") || t.hasPrefix("file:") || t.contains("/search") { return false }
+        let hw = heard.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let keys = t.components(separatedBy: CharacterSet.letters.inverted).filter { $0.count >= 3 }
+        if keys.contains(where: { k in !generic.contains(k) && hw.contains { $0.hasPrefix(k) || (k.count > 4 && $0.hasPrefix(String(k.prefix(4)))) } }) { return true }
+        // A built-in app named as an app: "my mail app", "the calendar app", "apple mail".
+        let h = hw.joined(separator: " ")
+        return keys.contains { k in h.contains("\(k) app") || h.contains("apple \(k)") }
+    }
+
     static func namedIn(_ heard: String, _ target: String) -> Bool {
         let t = target.lowercased()
         // Words the user might say for this target.
@@ -2042,8 +2133,14 @@ extension Agent {
         if t.hasPrefix("mailto:") { keys = ["mail", "email"] }
         if t.hasPrefix("~") || t.hasPrefix("/") { keys += ["folder", "download", "desktop", "document"] }
         let words = keys.filter { !skip.contains($0) || $0 == "settings" }
-        let h = heard.replacingOccurrences(of: " ", with: "")
-        return words.contains { k in heard.contains(k) || h.contains(k) || (k.count > 4 && heard.contains(String(k.prefix(4)))) }
+        // Whole words only, from their start: "mail" is not in "email" (it opened the Mail app for "open the email
+        // from Verizon" while a web mail page was on screen).
+        let hw = heard.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let h = hw.joined()
+        return words.contains { k in
+            hw.contains { $0.hasPrefix(k) || (k.count > 4 && $0.hasPrefix(String(k.prefix(4)))) }
+                || (k.count >= 6 && h.contains(k))   // "santan brewing" said for santanbrewing.com
+        }
     }
 }
 
@@ -2099,6 +2196,7 @@ extension Agent {
                 }
                 guard let note else { self.userInput(final, spoken: true); return } // dictation had already ended
                 self.commitAllowance = min(3, self.commitAllowance + Guardrails.commitRequests(in: final))
+                self.commitRetried = false; self.lastCommitLabel = nil
                 self.talkOnly = false; self.lookOnly = Intent.of(final) == .screenQuestion
                 self.liveDelivered = nil; self.livePending = nil
                 self.finalAfterLive = true
@@ -2185,8 +2283,15 @@ extension Agent {
 extension Agent {
     /// The listed control whose words match `want`, nearest to `p` (within ~140 pt). Runner queue.
     func snapToElement(_ want: String, near p: CGPoint) -> (point: CGPoint, label: String)? {
-        let hits = ax.lastElements.values.filter { TargetMatch.matches(target: want, label: $0.label) == true
-            && $0.frame.width < 700 && $0.frame.height < 200 }
+        // Same rule as moving a click by on-screen text: the control must carry most of what was meant (numbers
+        // weigh most), and never a Save/Add/Send-type control it didn't name (test course: "Add 5600 control valve"
+        // was moved 85 px onto the "Add a part" heading).
+        let hits = ax.lastElements.values.filter { e in
+            guard TargetMatch.matches(target: want, label: e.label) == true, e.frame.width < 700, e.frame.height < 200,
+                  TargetMatch.coverage(target: want, label: e.label) >= 0.5 else { return false }
+            let risky = Guardrails.matches(Guardrails.commitLabels, e.label) || isSensitive(e.label)
+            return !risky || TargetMatch.coverage(target: want, label: e.label) >= 0.99
+        }
         // Already inside a matching control: keep the exact spot.
         if let inside = hits.first(where: { $0.frame.insetBy(dx: -3, dy: -3).contains(p) }) { return (p, inside.label) }
         guard let best = hits.min(by: { hypot($0.frame.midX - p.x, $0.frame.midY - p.y) < hypot($1.frame.midX - p.x, $1.frame.midY - p.y) }),
