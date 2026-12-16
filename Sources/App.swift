@@ -150,7 +150,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Controls") {
-                Text("⌃⌥Space start/stop  •  Esc Esc stop  •  move the mouse to take over  •  click the Glide app to open this window")
+                Text("⌃⌥Space start/stop  •  Esc Esc stop  •  click anywhere to take over  •  click the Glide app to open this window")
                     .font(.caption)
             }
         }

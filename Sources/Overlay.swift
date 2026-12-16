@@ -38,10 +38,87 @@ final class OverlayController {
         window.sharingType = .readOnly // shows in your screen recordings; Glide's own capture excludes its windows
         view = OverlayView(frame: NSRect(origin: .zero, size: screen.frame.size))
         window.contentView = view
+        cursor = AgentCursorView(frame: view.bounds)
+        cursor.autoresizingMask = [.width, .height]
+        view.addSubview(cursor)
+        cursor.onHome = { [weak self] in self?.setPos(nil); self?.onCursorHome?() }
+        homeTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.homeIfDone() }
     }
 
     func show() { window.orderFrontRegardless() }
-    func hide() { window.orderOut(nil); clear(nil) }
+    func hide() {
+        window.orderOut(nil); clear(nil)
+        DispatchQueue.main.async {
+            let wasOut = self.cursor.visible
+            self.cursor.hideNow(); self.setPos(nil)
+            if wasOut { self.onCursorHome?() }
+        }
+    }
+
+    // MARK: Glide's own cursor
+
+    private let cursor: AgentCursorView
+    private var homeTimer: Timer?
+    private let plock = NSLock()
+    private var pos: CGPoint?
+    private var lastUse: CFAbsoluteTime = 0
+    /// The middle of the cloud, global top-left points (where the cursor lives when it isn't working).
+    var homePoint: (() -> CGPoint)?
+    /// Is Glide still working? While it is, the cursor waits where it is instead of going home.
+    var busy: (() -> Bool)?
+    /// The cursor left the cloud, heading towards this point / went back in (main thread).
+    var onCursorLeave: ((CGPoint) -> Void)?
+    var onCursorHome: (() -> Void)?
+
+    private func setPos(_ p: CGPoint?) { plock.lock(); pos = p; plock.unlock() }
+    /// Where Glide's cursor is (any thread), nil while it's in the cloud.
+    var agentCursor: CGPoint? { plock.lock(); defer { plock.unlock() }; return pos }
+
+    /// How long a flight takes: quick, a little longer for long trips (Settings ▸ mouse speed scales it).
+    static func flightTime(_ a: CGPoint, _ b: CGPoint) -> Double {
+        let d = Double(hypot(b.x - a.x, b.y - a.y))
+        return min(0.42, 0.2 + d / 3200) / max(0.5, Input.glideSpeed.squareRoot())
+    }
+
+    /// Flies Glide's cursor to p (tip on p) and returns once it has landed. Call off the main thread.
+    func flyCursor(to p: CGPoint) {
+        let home = homePoint?() ?? p
+        let from = agentCursor ?? CGPoint(x: home.x - AgentCursorView.centre.x, y: home.y - AgentCursorView.centre.y)
+        lastUse = CFAbsoluteTimeGetCurrent()
+        let d = hypot(p.x - from.x, p.y - from.y)
+        guard d > 2 else { return }
+        let dur = Self.flightTime(from, p)
+        let leaving = agentCursor == nil
+        setPos(p)
+        DispatchQueue.main.async {
+            self.window.orderFrontRegardless()
+            if leaving { self.onCursorLeave?(p) }
+            self.cursor.fly(from: from, to: p, duration: dur, style: .comet)
+        }
+        usleep(useconds_t((dur + 0.07) * 1e6))
+    }
+
+    /// Moves the cursor in a straight, steady line (a drag), without waiting.
+    func glideCursor(to p: CGPoint, duration: Double) {
+        lastUse = CFAbsoluteTimeGetCurrent() + duration
+        setPos(p)
+        DispatchQueue.main.async { self.cursor.fly(from: p, to: p, duration: duration, style: .glide) }
+    }
+
+    /// The thin white ring of a click, at the cursor's tip.
+    func clickRing(at p: CGPoint) {
+        lastUse = CFAbsoluteTimeGetCurrent()
+        DispatchQueue.main.async { self.cursor.ring(at: p) }
+    }
+
+    /// Back into the cloud once the work is done (and it has sat still a moment).
+    private func homeIfDone() {
+        guard cursor.visible, !cursor.flying, CFAbsoluteTimeGetCurrent() - lastUse > 1.6, busy?() != true,
+              let home = homePoint?() else { return }
+        let tipHome = CGPoint(x: home.x - AgentCursorView.centre.x, y: home.y - AgentCursorView.centre.y)
+        let from = cursor.position ?? tipHome
+        cursor.fly(from: from, to: tipHome, duration: Self.flightTime(from, tipHome) + 0.05, style: .comet, homing: true)
+    }
 
     var drawings: [Drawing] { view.drawings }
     /// True while the blue halo follows the cursor (Glide is driving). Main thread.

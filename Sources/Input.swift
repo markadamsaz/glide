@@ -49,8 +49,23 @@ enum Input {
         }
     }
 
+    /// Glide has its own pointer on screen, so it borrows yours only for the instant of a click, scroll or drag:
+    /// your pointer goes to the spot, the click happens, and it comes straight back to where you left it.
+    private static func borrow(at p: CGPoint, _ work: () -> Void) {
+        let yours = cursor
+        post(CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
+        usleep(30_000)   // pages need the pointer over a thing before it's pressed (hover, then click)
+        work()
+        usleep(25_000)
+        CGWarpMouseCursorPosition(yours)
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
     static func click(at p: CGPoint, button: CGMouseButton = .left, count: Int = 1, flags: CGEventFlags = [], glide: Double) {
-        move(to: p, duration: glide)
+        borrow(at: p) { press(at: p, button: button, count: count, flags: flags) }
+    }
+
+    private static func press(at p: CGPoint, button: CGMouseButton, count: Int, flags: CGEventFlags) {
         let (down, up): (CGEventType, CGEventType) = button == .right ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
         for n in 1...max(1, count) {
             for t in [down, up] {
@@ -64,18 +79,24 @@ enum Input {
         }
     }
 
+    static func dragTime(from a: CGPoint, to b: CGPoint) -> Double { max(0.25, autoDuration(from: a, to: b) * 1.5) }
+
     static func drag(from a: CGPoint, to b: CGPoint, glide: Double) {
-        move(to: a, duration: glide)
-        post(CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: a, mouseButton: .left))
-        usleep(40_000)
-        move(to: b, duration: glide < 0 ? max(0.25, autoDuration(from: a, to: b) * 1.5) : max(0.15, glide * 2), dragging: .left)
-        usleep(30_000)
-        post(CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: b, mouseButton: .left))
+        borrow(at: a) {
+            post(CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: a, mouseButton: .left))
+            usleep(40_000)
+            move(to: b, duration: dragTime(from: a, to: b), dragging: .left)
+            usleep(30_000)
+            post(CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: b, mouseButton: .left))
+        }
     }
 
     /// dy > 0 scrolls the content down (like swiping up on a trackpad). Units are lines.
     static func scroll(at p: CGPoint, dx: Int, dy: Int, glide: Double) {
-        move(to: p, duration: glide)
+        borrow(at: p) { wheel(dx: dx, dy: dy) }
+    }
+
+    private static func wheel(dx: Int, dy: Int) {
         let chunks = max(1, min(10, max(abs(dx), abs(dy)) / 3))
         for _ in 0..<chunks {
             let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2,
@@ -230,7 +251,11 @@ final class UserInputMonitor {
             if e.getIntegerValueField(.keyboardEventKeycode) == 53 {
                 if now - lastEsc < 0.7 { lastEsc = 0; onDoubleEscape?() } else { lastEsc = now }
             }
-        case .mouseMoved, .leftMouseDragged:
+        case .mouseMoved:
+            // Glide has its own pointer now: you can move yours around freely while it works.
+            // Clicking or scrolling is what takes over.
+            break
+        case .leftMouseDragged:
             if now - moveWindowStart > 0.3 { moveWindowStart = now; moveAccum = 0 }
             moveAccum += abs(e.getDoubleValueField(.mouseEventDeltaX)) + abs(e.getDoubleValueField(.mouseEventDeltaY))
             if moveAccum > 30 { moveAccum = 0; onUserMouse?() }

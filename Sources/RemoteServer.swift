@@ -404,9 +404,11 @@ final class RemoteServer: ObservableObject {
                          "asleep": lockState.asleep])
         // Overlay: cursor + halo every tick, drawings only when they change.
         let b = a.capture.displayBounds
-        let cur = CGEvent(source: nil)?.location ?? .zero
+        // Glide's own cursor while it's out of the cloud (shown with the halo), otherwise the Mac's pointer.
+        let own = a.overlay.agentCursor
+        let cur = own ?? CGEvent(source: nil)?.location ?? .zero
         let cx = (cur.x - b.minX) / max(1, b.width), cy = (cur.y - b.minY) / max(1, b.height)
-        let cursor = json(["t": "cur", "x": round4(cx), "y": round4(cy), "halo": a.overlay.haloOn])
+        let cursor = json(["t": "cur", "x": round4(cx), "y": round4(cy), "halo": own != nil])
         let ds = a.overlay.drawings
         let sig = ds.map { "\($0.id)@\($0.born)" }.joined(separator: "|")
         if sig != lastDrawSig {

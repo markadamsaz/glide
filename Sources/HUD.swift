@@ -69,6 +69,11 @@ final class HUDModel: ObservableObject {
     /// Dragging the cloud or the bubble moves Glide's window: .began / .changed / .ended.
     var onDrag: ((DragPhase) -> Void)?
     var onResetPosition: (() -> Void)?
+    /// Glide's cursor is out of the cloud doing work: the cloud shows only a faint ghost of the arrow.
+    /// Read every frame by the blob (not @Published). kickDir: which way the cloud gets pulled when it leaves/returns.
+    var cursorOut = false
+    var cursorChangedAt = Date.distantPast
+    var kickDir = CGVector(dx: 0, dy: -1)
     /// Where the pill currently is inside the panel (for letting clicks through everywhere else).
     var pillFrame: CGRect = .zero
 
@@ -282,13 +287,30 @@ struct Blob: View {
         TimelineView(.animation) { ctx in
             let t = fixedTime ?? ctx.date.timeIntervalSinceReferenceDate
             Canvas { g, size in
+                // The cursor leaving or coming home tugs the cloud like jelly, then it springs back.
+                let dt = fixedTime == nil ? Date().timeIntervalSince(model.cursorChangedAt) : 99
+                let fade = CGFloat(min(1, max(0, dt / 0.3)))
+                let smooth = fade * fade * (3 - 2 * fade)
+                let out = fixedTime == nil ? (model.cursorOut ? smooth : 1 - smooth) : 0
+                if dt < 1.5 {
+                    let w = CGFloat(exp(-dt * 6) * sin(dt * 22))
+                    let d = model.kickDir
+                    let c = CGPoint(x: size.width / 2, y: size.height / 2)
+                    g.translateBy(x: c.x + d.dx * 2.5 * w, y: c.y + d.dy * 2.5 * w)
+                    // Stretch along the pull, thin across it.
+                    let ang = atan2(d.dy, d.dx)
+                    g.rotate(by: .radians(Double(ang)))
+                    g.scaleBy(x: 1 + 0.10 * w, y: 1 - 0.08 * w)
+                    g.rotate(by: .radians(Double(-ang)))
+                    g.translateBy(x: -c.x, y: -c.y)
+                }
                 Blob.draw(in: &g, size: size, t: t,
-                          level: fixedLevel ?? model.level, state: fixedState ?? model.state)
+                          level: fixedLevel ?? model.level, state: fixedState ?? model.state, out: out)
             }
         }
     }
 
-    static func draw(in g: inout GraphicsContext, size: CGSize, t: Double, level lvl: CGFloat, state: AgentState) {
+    static func draw(in g: inout GraphicsContext, size: CGSize, t: Double, level lvl: CGFloat, state: AgentState, out: CGFloat = 0) {
         let busy = state == .thinking || state == .acting
         let c = CGPoint(x: size.width / 2, y: size.height / 2)
         let R = min(size.width, size.height) / 2 * 0.86
@@ -330,7 +352,8 @@ struct Blob: View {
         halo.fill(flower(1.02), with: .color(Color(red: 0.55, green: 0.85, blue: 1)))
 
         // Milky white body.
-        g.fill(body, with: .color(Color(red: 0.93, green: 0.97, blue: 1.0)))
+        // Milky white while the cursor is home; clear sky-blue glass while it's out working.
+        g.fill(body, with: .color(Color(red: 0.93 - 0.33 * out, green: 0.97 - 0.13 * out, blue: 1.0)))
 
         var inner = g
         inner.clip(to: body)
@@ -355,7 +378,7 @@ struct Blob: View {
         // Inner white rim.
         var rim = inner
         rim.addFilter(.blur(radius: R * 0.05))
-        rim.stroke(body, with: .color(.white.opacity(0.95)), lineWidth: R * 0.11)
+        rim.stroke(body, with: .color(.white.opacity(0.95 - 0.6 * Double(out))), lineWidth: R * 0.11)
 
         // Thin blue-grey outline.
         g.stroke(body, with: .color(Color(red: 0.42, green: 0.52, blue: 0.70, opacity: 0.75)), lineWidth: max(0.6, R * 0.012))
@@ -372,7 +395,9 @@ struct Blob: View {
         tri.addArc(tangent1End: D, tangent2End: C, radius: R * 0.06)
         tri.addArc(tangent1End: C, tangent2End: A, radius: R * 0.09)
         tri.closeSubpath()
-        g.fill(tri, with: .linearGradient(Gradient(colors: [Color(red: 0.03, green: 0.36, blue: 0.47),
+        var ghost = g
+        ghost.opacity = 1 - 0.8 * Double(out)   // only a faint ghost of the arrow stays while the cursor is out
+        ghost.fill(tri, with: .linearGradient(Gradient(colors: [Color(red: 0.03, green: 0.36, blue: 0.47),
                                                             Color(red: 0.02, green: 0.05, blue: 0.36)]),
                                           startPoint: P(0, -0.34), endPoint: P(0, 0.41)))
     }
@@ -500,6 +525,24 @@ final class HUDController {
         let f = panel.frame
         let mainH = NSScreen.screens.first?.frame.height ?? f.maxY
         return CGRect(x: f.minX, y: mainH - f.maxY, width: f.width, height: f.height)
+    }
+
+    /// The middle of the cloud, global top-left points: where Glide's cursor lives.
+    var cloudCentre: CGPoint {
+        let g = globalFrame
+        return CGPoint(x: g.minX + g.width / 2, y: g.minY + 33)
+    }
+
+    func cursorLeft(towards p: CGPoint) {
+        let c = cloudCentre
+        let l = max(1, hypot(p.x - c.x, p.y - c.y))
+        model.kickDir = CGVector(dx: (p.x - c.x) / l, dy: (p.y - c.y) / l)
+        model.cursorOut = true; model.cursorChangedAt = Date()
+    }
+
+    func cursorCameHome() {
+        model.kickDir = CGVector(dx: -model.kickDir.dx, dy: -model.kickDir.dy)
+        model.cursorOut = false; model.cursorChangedAt = Date()
     }
 
     /// Just the cloud and pill, in global top-left coordinates.

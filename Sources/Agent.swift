@@ -290,7 +290,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         guard !sessionActive else { hud.show(); return }
         sessionActive = true
         keepDisplayAwake(true)
-        Input.onGlide = { [weak self] d in self?.overlay.glow(for: d + 0.35) }
+        overlay.homePoint = { [weak self] in self?.hud.cloudCentre ?? .zero }
+        overlay.busy = { [weak self] in
+            guard let self else { return false }
+            return self.m.state == .acting || self.m.state == .thinking || self.m.state == .confirming
+        }
+        overlay.onCursorLeave = { [weak self] p in self?.hud.cursorLeft(towards: p) }
+        overlay.onCursorHome = { [weak self] in self?.hud.cursorCameHome() }
         Log.write("session start model=\(settings.model) speed=\(settings.speed.rawValue) ax=\(AXScanner.hasPermission) screen=\(ScreenCapture.hasPermission) key=\(!settings.apiKey.isEmpty)")
         history = []; requests = []; inbox = []
         ActionRunner.queue.async { self.drawings.removeAll() }
@@ -479,7 +485,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         guard sessionActive, m.state == .thinking || m.state == .acting else { return }
         interrupt = true
         tookOver = true
-        Log.write("paused: the user moved the mouse (took over)")
+        Log.write("paused: the user clicked or scrolled (took over)")
         streamTask?.cancel()
         // The user has control until they click the cloud: this Mac's mic is ignored meanwhile (so nobody in the room
         // can start it again), the phone and typing still work.
@@ -992,7 +998,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         Log.write("observe: app=\(scan.app) window=\"\(scan.window)\" elements=\(scan.elements.count) roots=\(scan.roots) visited=\(scan.visited) jpeg=\((jpeg?.count ?? 0) / 1024)KB quiet=\(Int(capture.quietFor * 1000))ms")
         capture.grid = settings.model.hasPrefix("google/")
         let img = capture.imageSize
-        let cur = capture.toImage(Input.cursor)
+        let cur = capture.toImage(overlay.agentCursor ?? Input.cursor)
         let f = DateFormatter(); f.dateFormat = "EEE d MMM yyyy, HH:mm:ss"
         var s = "SCREEN at \(f.string(from: Date()))\n"
         if jpeg != nil {
@@ -1188,6 +1194,12 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
         func act(_ label: String) { m.set { $0.state = .acting; $0.activity = label } }
         func avoidHUD(_ p: CGPoint) { if hud.globalFrame.insetBy(dx: -6, dy: -6).contains(p) { hud.setClickThrough(true); usleep(20_000) } }
+        /// Glide's own cursor flies there, rings, and the click happens (your pointer is only borrowed for that instant).
+        func pointAndClick(_ p: CGPoint, button: CGMouseButton = .left, count: Int = 1, flags: CGEventFlags = []) {
+            overlay.flyCursor(to: p)
+            overlay.clickRing(at: p)
+            Input.click(at: p, button: button, count: count, flags: flags, glide: glide)
+        }
 
         switch call.name {
         case "click":
@@ -1297,9 +1309,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 // Still there: click anyway (never block a click on a guess).
             }
             avoidHUD(p)
-            overlay.ripple(at: p)
             let before = capture.signature()
-            Input.click(at: p, button: button, count: count, flags: flags, glide: glide)
+            pointAndClick(p, button: button, count: count, flags: flags)
             hud.setClickThrough(false)
             var changeNote = ""
             if let before {
@@ -1336,7 +1347,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "move":
             guard let (p, _) = target() else { return ("error: give element or x,y", false) }
-            Input.move(to: p, duration: glide)
+            overlay.flyCursor(to: p)
+            Input.move(to: p, duration: 0)   // hovering needs the real pointer to stay there
             return ("moved", false)
 
         case "drag":
@@ -1353,6 +1365,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             }
             act("Dragging")
             avoidHUD(p1); avoidHUD(p2)
+            overlay.flyCursor(to: p1)
+            overlay.glideCursor(to: p2, duration: Input.dragTime(from: p1, to: p2) + 0.07)
             Input.drag(from: p1, to: p2, glide: glide)
             hud.setClickThrough(false)
             return ("dragged", false)
@@ -1362,6 +1376,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             let p = target()?.0 ?? capture.toGlobal(CGPoint(x: capture.unitSize.width / 2, y: capture.unitSize.height / 2))
             let dy = Int(num("dy") ?? 0), dx = Int(num("dx") ?? 0)
             act("Scrolling")
+            overlay.flyCursor(to: p)
             Input.scroll(at: p, dx: dx, dy: dy, glide: glide)
             return ("scrolled dx=\(dx) dy=\(dy)", false)
 
@@ -1374,7 +1389,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 let p = CGPoint(x: e.frame.midX, y: e.frame.midY)
                 avoidHUD(p)
                 let popEl = ax.popUpAt(p)
-                Input.click(at: p, glide: glide)
+                pointAndClick(p)
                 hud.setClickThrough(false)
                 var pick = AXScanner.MenuPick.noMenu
                 for _ in 0..<8 {   // the menu takes a moment to open
@@ -1417,7 +1432,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 // (test course: typing into a dialog whose field wasn't focused went nowhere, again and again).
                 let p = CGPoint(x: e.frame.midX, y: e.frame.midY)
                 avoidHUD(p)
-                Input.click(at: p, glide: glide)
+                pointAndClick(p)
                 hud.setClickThrough(false)
                 usleep(80_000)
             }

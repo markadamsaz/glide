@@ -34,6 +34,31 @@ if let i = args.firstIndex(of: "--tts-test"), i + 2 < args.count { // --tts-test
     }
     sem.wait(); exit(0)
 }
+if let i = args.firstIndex(of: "--cursor-frames"), i + 1 < args.count {
+    // Renders Glide's cursor flying, clicking and landing into PNG frames (nothing is shown on screen).
+    let dir = args[i + 1]
+    let v = AgentCursorView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
+    v.fly(from: CGPoint(x: 60, y: 230), to: CGPoint(x: 420, y: 70), duration: 0.36, style: .comet)
+    let t0 = CFAbsoluteTimeGetCurrent()
+    var n = 0
+    var rang = false
+    while CFAbsoluteTimeGetCurrent() - t0 < 1.0 {
+        if !rang, CFAbsoluteTimeGetCurrent() - t0 > 0.5 { v.ring(at: CGPoint(x: 420, y: 70)); rang = true }
+        RunLoop.current.run(until: Date().addingTimeInterval(1 / 30))
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1040, pixelsHigh: 600, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = v.bounds.size
+        NSGraphicsContext.saveGraphicsState()
+        let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+        NSGraphicsContext.current = ctx
+        ctx.cgContext.translateBy(x: 0, y: v.bounds.height); ctx.cgContext.scaleBy(x: 1, y: -1)
+        NSColor(srgbRed: 0.35, green: 0.65, blue: 0.98, alpha: 1).setFill(); v.bounds.fill()
+        v.draw(v.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(format: "%@/c%03d.png", dir, n)))
+        n += 1
+    }
+    exit(0)
+}
 if args.contains("--logic-test") {
     exit(LogicTest.run() ? 0 : 1)
 }
@@ -51,6 +76,34 @@ if let i = args.firstIndex(of: "--render-assets") {
     app.setActivationPolicy(.accessory)
     MainActor.assumeIsolated { AssetRender.run(dir: dir) }
     exit(0)
+}
+if args.contains("--cursor-demo") {
+    // Shows the cloud and Glide's cursor flying to a few spots and clicking (no real clicks), then quits.
+    app.setActivationPolicy(.accessory)
+    let hud = HUDController(), overlay = OverlayController()
+    hud.show(); overlay.show()
+    hud.model.state = .listening
+    var working = false
+    overlay.homePoint = { hud.cloudCentre }
+    overlay.busy = { working }
+    overlay.onCursorLeave = { hud.cursorLeft(towards: $0) }
+    overlay.onCursorHome = { hud.cursorCameHome() }
+    DispatchQueue.global().async {
+        sleep(1)
+        let c = hud.cloudCentre
+        DispatchQueue.main.sync { working = true; hud.model.state = .acting }
+        for (dx, dy) in [(-260.0, 220.0), (180.0, 380.0), (320.0, 160.0)] {
+            let p = CGPoint(x: c.x + dx, y: c.y + dy)
+            overlay.flyCursor(to: p)
+            usleep(250_000)
+            overlay.clickRing(at: p)
+            usleep(600_000)
+        }
+        DispatchQueue.main.sync { working = false; hud.model.state = .listening }
+        sleep(2)
+        exit(0)
+    }
+    app.run()
 }
 if args.contains("--self-test") {
     app.setActivationPolicy(.accessory)

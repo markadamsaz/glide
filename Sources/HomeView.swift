@@ -34,7 +34,7 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                Text("⌃⌥Space start/stop\nEsc Esc stop\nMove the mouse to take over")
+                Text("⌃⌥Space start/stop\nEsc Esc stop\nClick anywhere to take over")
                     .font(.caption2).foregroundStyle(.secondary).padding(.leading, 6)
             }
             .padding(16)
