@@ -585,6 +585,8 @@ async function ensureAudio() {
       }
     };
     A.src.connect(A.node);
+    // iOS only runs an audio node that leads to the speakers: route it there silently, or it stalls.
+    const mute = A.ctx.createGain(); mute.gain.value = 0; A.node.connect(mute); mute.connect(A.ctx.destination);
     A.lastLevelAt = now();
     A.stream.getAudioTracks().forEach((t) => { t.onended = () => diag('mic track ended'); });
   }
@@ -601,17 +603,18 @@ A.lastLevelAt = 0; A.fixing = false; A.fixes = 0;
 setInterval(async () => {
   if (!S.micOn || A.fixing || document.hidden || !S.connected) return;
   const tr = A.stream && A.stream.getAudioTracks()[0];
-  const stalled = now() - A.lastLevelAt > 1200;
+  // A real stall is long; brief gaps in level updates are normal on iOS and restarting then breaks the recording.
+  const stalled = now() - A.lastLevelAt > 4000;
   const dead = !A.ctx || A.ctx.state !== 'running' || !tr || tr.readyState === 'ended' || stalled;
   if (!dead) { A.fixes = 0; return; }
   A.fixing = true;
   // A sentence in progress ends here: what was heard so far still goes to Glide.
   if (S.rec) endUtterance(A.loudMs > 350 || !!A.srText);
-  const why = !A.ctx ? 'no audio' : A.ctx.state !== 'running' ? 'audio ' + A.ctx.state : !tr || tr.readyState === 'ended' ? 'mic track ended' : 'no sound for 1.2 s';
+  const why = !A.ctx ? 'no audio' : A.ctx.state !== 'running' ? 'audio ' + A.ctx.state : !tr || tr.readyState === 'ended' ? 'mic track ended' : 'no sound for 4 s';
   try {
     if (A.ctx && A.ctx.state !== 'running') await A.ctx.resume();
     const tr2 = A.stream && A.stream.getAudioTracks()[0];
-    if (!tr2 || tr2.readyState === 'ended' || now() - A.lastLevelAt > 1200) {
+    if (!tr2 || tr2.readyState === 'ended' || now() - A.lastLevelAt > 4000) {
       // Rebuild the mic from scratch.
       if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
       try { A.src && A.src.disconnect(); } catch (_) { /* ignore */ }
@@ -664,7 +667,8 @@ function vadTick() {
   } else {
     if (lvl > thr * 0.8) { A.lastLoud = t; A.loudMs += dt; }
     const long = t - A.uttStart > 45000;
-    if (t - A.lastLoud > 1100 || long) endUtterance(true);
+    // A thinking pause mid-sentence is often a second or more: wait 1.4 s so one request isn't cut in two.
+    if (t - A.lastLoud > 1400 || long) endUtterance(true);
   }
 }
 

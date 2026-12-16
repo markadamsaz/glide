@@ -19,7 +19,9 @@ final class WhisperListener {
     /// How often to re-transcribe the clip so far while you talk (one request in flight at a time).
     var partialEvery: Double = 0.45
 
-    static let defaultModel = "openai/whisper-large-v3-turbo"
+    /// GPT Transcribe: in noisy tests it was the only one that heard nothing in pure noise (Whisper Turbo made up
+    /// words, GPT-4o Transcribe made up Arabic) and it got the sentence word-perfect, with proper punctuation.
+    static let defaultModel = "openai/gpt-transcribe"
 
     private let outFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
     private var converter: AVAudioConverter?
@@ -251,7 +253,7 @@ final class WhisperListener {
 
     /// OpenRouter's Whisper is usually ~0.7 s but sometimes takes 5–10 s. If the first try is slow,
     /// fire a second identical request and take whichever answers first.
-    static func hedged(wav: Data, after: Double = 1.8) async throws -> String {
+    static func hedged(wav: Data, after: Double = 2.6) async throws -> String {
         try await withThrowingTaskGroup(of: String.self) { g in
             g.addTask { try await request(wav: wav) }
             g.addTask {

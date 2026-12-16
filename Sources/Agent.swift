@@ -1530,8 +1530,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private var phoneSpeech: Task<Void, Never>?
 
     private func speak(_ text: String) {
-        guard settings.speakReplies, !text.isEmpty else { return }
+        guard !text.isEmpty else { return }
         let model = settings.ttsModel, voiceName = settings.ttsVoice, key = settings.apiKey
+        // Talking through the phone: it answers there whatever the Mac's own "speak replies" says
+        // (the phone has its own switch for that).
+        if !phoneMicOn && !settings.speakReplies { return }
         if phoneMicOn {
             // You're talking into the phone: the answer comes out of the phone, not the Mac's speakers.
             phoneSpeech?.cancel()
