@@ -68,7 +68,13 @@ final class Settings: ObservableObject {
         ttsVoice = d.string(forKey: "ttsVoice") ?? ""
         mouseSpeed = d.object(forKey: "mouseSpeed") as? Double ?? 1.0
         apiKey = Self.loadKey()
-        speechEngine = d.string(forKey: "speechEngine") ?? "whisper"
+        // Dec 16 2026: Apple on-device is the default and the one-time choice for everyone. The cloud transcript
+        // arrived a second later and replaced the words on the bar ("$150" became "$1.50"); on-device words are
+        // instant and never rewritten. Whisper stays selectable in Settings.
+        if d.object(forKey: "speechEngineApple2026") == nil {
+            d.set(true, forKey: "speechEngineApple2026"); d.set("apple", forKey: "speechEngine")
+        }
+        speechEngine = d.string(forKey: "speechEngine") ?? "apple"
         // Older defaults move up to the current best; a model the user typed in themselves is kept.
         let wm = d.string(forKey: "whisperModel") ?? WhisperListener.defaultModel
         whisperModel = WhisperListener.oldDefaults.contains(wm) ? WhisperListener.defaultModel : wm

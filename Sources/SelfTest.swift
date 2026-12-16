@@ -109,6 +109,17 @@ enum SelfTest {
             let t2 = CFAbsoluteTimeGetCurrent()
             print("Capture: started in \(Int((t1 - t0 - 0.7) * 1000)) ms, frame \(Int(cap.imageSize.width))x\(Int(cap.imageSize.height)), jpeg \(jpg.map { "\($0.count / 1024) KB" } ?? "none") in \(Int((t2 - t1) * 1000)) ms")
             if let jpg { try? jpg.write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "glide-selftest.jpg")) }
+            // The wait after each action (Default speed). It used to hit its 1 s cap on any screen with an animation.
+            for _ in 0..<3 {
+                let s0 = CFAbsoluteTimeGetCurrent()
+                await cap.waitForSettle(min: 0.15, quiet: 0.15, max: 1.0)
+                print("Settle: \(Int((CFAbsoluteTimeGetCurrent() - s0) * 1000)) ms (cap 1000)")
+            }
+            // The old rule for comparison: wait until no new frame at all for 0.15 s.
+            let o0 = CFAbsoluteTimeGetCurrent()
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            while CFAbsoluteTimeGetCurrent() - o0 < 1.0, cap.quietFor < 0.15 { try? await Task.sleep(nanoseconds: 20_000_000) }
+            print("Settle (old rule): \(Int((CFAbsoluteTimeGetCurrent() - o0) * 1000)) ms")
         } catch {
             print("Capture failed: \(error.localizedDescription)")
         }

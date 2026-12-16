@@ -123,6 +123,14 @@ enum LogicTest {
             let got = TargetMatch.matches(target: t, label: l)
             check(got == want, "target \"\(t)\" vs \"\(l ?? "nil")\" = \(String(describing: want)) (got \(String(describing: got)))")
         }
+        // Moving a click onto other words needs most of the target: the Dec 16 loop moved "$150 a Month prompt"
+        // onto "+ Save current prompt" because both said "prompt".
+        for (t, l, ok) in [("$150 a Month prompt", "+ Save current prompt", false), ("$150 a Month prompt", "$150 a Month", true),
+                           ("Mark Adams profile menu item", "Mark Adams", true), ("Deleted Items", "Deleted Items", true),
+                           ("LinkedIn bookmark", "Google Keep", false)] {
+            let c = TargetMatch.coverage(target: t, label: l)
+            check((c >= 0.5) == ok, "move click \"\(t)\" onto \"\(l)\" = \(ok) (coverage \(String(format: "%.2f", c)))")
+        }
 
         print(fails == 0 ? "ALL PASS" : "\(fails) FAILED")
         return fails == 0

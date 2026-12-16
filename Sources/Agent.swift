@@ -362,9 +362,26 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             v.useWhisper = whisper
             // Whisper hears each pause as the end of a request, so give natural mid-sentence pauses a little more room.
             // A natural pause mid-sentence is often 0.6–0.9 s: wait ~1 s so one long sentence stays one request.
-            v.silenceGap = whisper ? max(1.0, self.settings.speed.silenceGap) : max(0.9, self.settings.speed.silenceGap)
+            // On-device words arrive as they're spoken and the model already starts on settled ones, so the pause
+            // that ends a request can be short; a longer sentence that pauses mid-way just re-plans with the rest.
+            v.silenceGap = whisper ? max(1.0, self.settings.speed.silenceGap) : self.settings.speed.silenceGap
             Log.write("voice: \(whisper ? "Whisper (\(self.settings.whisperModel))" : "Apple on-device"), gap \(v.silenceGap)s")
-            v.onPartial = { [weak self] t in self?.m.set { $0.heard = t } }
+            v.onPartial = { [weak self] t in
+                guard let self else { return }
+                self.m.set { $0.heard = t }
+                // "Go ahead" / "no" is two words: the live path below only sees 3+. Answer a waiting confirm at once.
+                // A no counts at once; a yes only once Apple's guess has held for 0.3 s ("yeah… no" must not approve).
+                guard self.confirmResolver != nil else { return }
+                switch ConfirmWords.classify(t) {
+                case .decline: self.livePartial(t)
+                case .approve:
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        guard let self, self.confirmResolver != nil, self.m.heard == t else { return }
+                        self.livePartial(t)
+                    }
+                case .unclear: break
+                }
+            }
             v.onLevel = { [weak self] l in self?.m.push(level: l) }
             v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true) }
             v.onLivePartial = { [weak self] t in self?.livePartial(t) }
@@ -477,8 +494,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         noteAsk(t)
         talkOnly = intent == .chat || intent == .question
         lookOnly = intent == .screenQuestion
-        if talkOnly { Log.write("intent: \(intent) (answer only, no screen actions)") }
-        if lookOnly { Log.write("intent: question about the screen (look, point and answer; no clicks or typing)") }
+        // Only a hint for the UI: the model decides whether words are a question or a task. Blocking actions on a
+        // regex guess is how "Why aren't you doing anything?" left every click refused.
+        if intent != .task { Log.write("intent guess: \(intent) (the model decides)") }
         if !talkOnly { DispatchQueue.main.async { NotificationCenter.default.post(name: .glideTaskStarting, object: nil) } }
         saidSinceUser = []; repeatSigs = []
         // A new request: whatever Glide said for the last one is out of date, so the pill shows what's happening now.
@@ -625,9 +643,6 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 text += "USER IS STILL SPEAKING (unfinished, more words are coming and these may still change): \(live)\n\n"
             } else if stillTalking {
                 text += "(The user is still speaking; no new words yet. Only continue harmless first steps, otherwise wait.)\n\n"
-            }
-            if talkOnly && !newWords.isEmpty {
-                text += "(This is the user talking to you or asking a question, not a task. Answer in ONE short, friendly line with `say` and call `done` in the same turn. Don't touch the screen, don't continue earlier tasks, don't describe the screen unless they asked about it.)\n\n"
             }
             text += obs.text
             var content: [[String: Any]] = [["type": "text", "text": text]]
@@ -935,18 +950,13 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             Log.write("dropped stale \(call.name): user corrected themselves")
             return ("skipped: the user just corrected themselves; look at their newest words", false)
         }
-        if stepIsPartial, ["click", "type", "key", "drag", "scroll", "move"].contains(call.name) {
-            // Acting on half a sentence is how it clicked the wrong bookmark and "Sign In": wait for the whole request.
+        // While they're still talking, clicks on a listed element and scrolling may start (like Skydive): the
+        // accessibility tree confirms what the element is, and Send/Delete/Save-type clicks are still held below.
+        // Typing, keys, drags and clicks by raw position wait for the whole sentence: half a sentence is a guess.
+        let partialOK = call.name == "scroll" || (call.name == "click" && call.args["element"] != nil)
+        if stepIsPartial, ["click", "type", "key", "drag", "scroll", "move"].contains(call.name), !partialOK {
             Log.write("held mid-sentence: \(call.name) (the user is still speaking)")
-            return ("NOT done: the user is still speaking. While they talk you may only open apps or sites they named (open_app/open_url) or start `dictate`. Clicks, typing and keys wait until they finish; their finished words come next. Reply with no more tools now.", true)
-        }
-        if lookOnly, ["open_app", "open_url", "click", "type", "key", "drag", "dictate"].contains(call.name) {
-            Log.write("refused \(call.name): the user asked a question about the screen")
-            return ("NOT done: the user asked a QUESTION about what's on screen, not for an action. Answer it in one or two short lines with `say` (you may draw to point at what you mean), then call `done`. If you think they want you to do something, ask them in a few words instead.", false)
-        }
-        if talkOnly, ["open_app", "open_url", "click", "type", "key", "drag", "scroll", "move", "dictate"].contains(call.name) {
-            Log.write("refused \(call.name): the user is only talking or asking a question")
-            return ("NOT done: the user is just talking to you or asking a question, not asking you to operate the Mac. Answer it yourself in ONE short line with `say` (from what you know, or what you can already see), then call `done`. Don't open, click or type anything.", false)
+            return ("NOT done: the user is still speaking. While they talk you may open apps or sites they named (open_app/open_url), scroll, click a listed element by its `element` id, or start `dictate`. Typing, keys and clicks by position wait until they finish; their finished words come next.", true)
         }
         let a = call.args
         let speed = settings.speed
@@ -2013,8 +2023,20 @@ extension Agent {
     func locateText(_ want: String, near p: CGPoint) -> TextSpot {
         guard let img = capture.latestCGImage() else { return .none }
         var hits = TextFinder.find(want, in: img)
-        if hits.isEmpty, let w = TargetMatch.words(want).max(by: { $0.count < $1.count }), w.count >= 4 {
-            hits = TextFinder.find(w, in: img)
+        if hits.isEmpty {
+            // Not found as a phrase: look for its most telling word (numbers first: "150" beats "prompt").
+            let ws = TargetMatch.words(want).sorted { TargetMatch.weight($0) > TargetMatch.weight($1) }
+            for w in ws.prefix(2) where w.count >= 3 || w.contains(where: \.isNumber) {
+                hits = TextFinder.find(w, in: img)
+                if !hits.isEmpty { break }
+            }
+        }
+        // Only words that are clearly the target count: "$150 a Month prompt" must never land on "+ Save current
+        // prompt" because both say "prompt". And never move a click onto a Save/Send/Delete-type button it didn't name.
+        hits = hits.filter { TargetMatch.coverage(target: want, label: $0.text) >= 0.5 }
+        hits = hits.filter { h in
+            let risky = Guardrails.matches(Guardrails.commitLabels, h.text) || isSensitive(h.text)
+            return !risky || TargetMatch.coverage(target: want, label: h.text) >= 0.99
         }
         func global(_ h: TextFinder.Hit) -> CGPoint {
             CGPoint(x: capture.displayBounds.minX + h.box.midX / capture.scale, y: capture.displayBounds.minY + h.box.midY / capture.scale)

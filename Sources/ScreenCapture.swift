@@ -131,8 +131,20 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     func waitForSettle(min minWait: Double, quiet: Double, max maxWait: Double) async {
         let start = CFAbsoluteTimeGetCurrent()
         try? await Task.sleep(nanoseconds: UInt64(minWait * 1e9))
+        // "No new frame at all" never happens on a screen with a spinner, a blinking caret, a video or an animated
+        // badge: every step then waited the full maxWait (1 s in the Dec 16 log). So the screen also counts as
+        // settled once its brightness fingerprint has barely changed (under ~0.4% of samples) for `quiet` seconds.
+        var prev = signature()
+        var stableSince = CFAbsoluteTimeGetCurrent()
         while CFAbsoluteTimeGetCurrent() - start < maxWait, quietFor < quiet {
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            let now = CFAbsoluteTimeGetCurrent()
+            guard let cur = signature() else { continue }
+            if let p = prev, Self.change(p, cur) <= 0.004 {
+                if now - stableSince >= quiet { return }
+            } else {
+                prev = cur; stableSince = now
+            }
         }
     }
 

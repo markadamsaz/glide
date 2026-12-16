@@ -45,6 +45,23 @@ enum TargetMatch {
             .map(String.init).filter { $0.count >= 2 && !stop.contains($0) }
     }
 
+    /// How telling a word is when hunting for it on screen: numbers and long words beat short common ones.
+    static func weight(_ w: String) -> Int { (w.contains(where: \.isNumber) ? 100 : 0) + w.count }
+
+    /// Share of the target's words (by weight) that the label contains, 0...1. "$150 a Month prompt" vs
+    /// "$150 a Month" is high; vs "+ Save current prompt" is low.
+    static func coverage(target: String, label: String) -> Double {
+        let t = words(target), l = words(label)
+        guard !t.isEmpty, !l.isEmpty else { return 0 }
+        let lj = l.joined(separator: " ")
+        var got = 0, all = 0
+        for w in t {
+            let wt = weight(w); all += wt
+            if l.contains(w) || (w.count >= 4 && lj.contains(String(w.prefix(4)))) { got += wt }
+        }
+        return all == 0 ? 0 : Double(got) / Double(all)
+    }
+
     /// True when the target describes text that the label clearly contains (fuzzy: shared word or 4-letter stem).
     /// Returns nil when there's nothing to compare (icon descriptions, empty label).
     static func matches(target: String, label: String?) -> Bool? {

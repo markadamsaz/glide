@@ -118,8 +118,8 @@ struct SettingsView: View {
                 Toggle("Listen to my voice", isOn: $s.voiceEnabled)
                 Toggle("Start acting while I'm still talking", isOn: $s.actWhileTalking)
                 Picker("Speech recognition", selection: $s.speechEngine) {
-                    Text("Whisper (accurate, ~1 s)").tag("whisper")
-                    Text("Apple on-device (live, free)").tag("apple")
+                    Text("Apple on-device (instant, free, private)").tag("apple")
+                    Text("Cloud (better with names, ~1 s, words can change)").tag("whisper")
                 }
                 if s.speechEngine == "whisper" {
                     TextField("Whisper model", text: $s.whisperModel).font(.system(size: 12, design: .monospaced))
