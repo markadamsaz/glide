@@ -21,6 +21,16 @@ enum LogicTest {
         let more: [(String, Intent)] = [("Hmm, what about that one", .screenQuestion), ("What is this?", .screenQuestion),
             ("Is that the right button?", .screenQuestion), ("What do you see on my screen?", .task), ("Can you click that one", .task),
             ("Open that one", .task), ("Okay, go to my inbox", .task), ("What's 12 times 12?", .question)]
+        // Misheard requests and Chrome profiles (the "Mark Adams AZ account" failure).
+        check(Agent.heardTwoWays(live: "Click and Mark Adams a", final: "Click, send, mark, add items, AC account.") != nil, "misheard name flagged")
+        check(Agent.heardTwoWays(live: "Open the calculator and work", final: "Open the Calculator app and work out seven times six.") == nil, "matching speech not flagged")
+        let profs = [ChromeProfiles.Profile(dir: "Default", name: "Mark"), ChromeProfiles.Profile(dir: "Profile 3", name: "MarkAdamsAZ"),
+                     ChromeProfiles.Profile(dir: "Profile 2", name: "arizonacommercialequipment.com")]
+        check(ChromeProfiles.match("Mark Adams AZ", in: profs)?.dir == "Profile 3", "profile Mark Adams AZ -> Profile 3")
+        check(ChromeProfiles.match("Mark", in: profs)?.dir == "Default", "profile Mark -> Default")
+        check(ChromeProfiles.match("arizona commercial equipment", in: profs)?.dir == "Profile 2", "profile arizona commercial equipment -> Profile 2")
+        check(ChromeProfiles.named(in: "go into Chrome and open the Mark Adams AZ account", in: profs)?.dir == "Profile 3", "profile named in a sentence")
+        check(ChromeProfiles.spoken("MarkAdamsAZ") == "Mark Adams AZ", "profile spoken form")
         for (s, want) in more { check(Intent.of(s) == want, "intent \"\(s)\" -> \(want) (got \(Intent.of(s)))") }
         for (s, want) in intents { check(Intent.of(s) == want, "intent \"\(s)\" -> \(want) (got \(Intent.of(s)))") }
 

@@ -67,6 +67,10 @@ enum Prompt {
     your memory notes tie to their words), and never make up web addresses, account numbers or IDs. If you'd have \
     to guess something that matters (which app or site, which person, which record), ask ONE short question with \
     `say` (e.g. "Where should I add the lead?") and call `done`; their answer comes next. If it's clear, just do it.
+    - Speech is sometimes misheard, especially names ("Mark Adams AZ" came out "mark, add items, AC"). If the words \
+    don't make sense as a request for this screen, ask what they meant with ONE short `say` and call `done`. Never act \
+    out a guess: don't search the web for their words, click bookmarks, press Sign In, or open sites or records they \
+    didn't name. Do only the steps the request needs, nothing to "look around".
     - Don't announce plans or narrate steps ("I'll open…", "Now I'm…"). Never invent things the user didn't say.
     - If the words aren't meant for you or need no answer (thanks, okay, got it, a sound, someone else talking, half a \
     thought), do nothing: call `done` with an empty summary. Don't reply "You're welcome" or anything else.
@@ -253,7 +257,7 @@ enum Prompt {
             "x": num, "y": num, "to_x": num, "to_y": num,
         ], ["x", "y", "to_x", "to_y"]),
         fn("move", "Move the mouse (hover) to an element or x,y.", ["element": ["type": "integer"], "x": num, "y": num]),
-        fn("open_app", "Open or switch to a Mac app by name, e.g. \"Safari\", \"Mail\", \"Photo Booth\".", ["name": str], ["name"]),
+        fn("open_app", "Open or switch to a Mac app by name, e.g. \"Safari\", \"Mail\", \"Photo Booth\". For Google Chrome, profile: the Chrome profile (account) the user named; it opens a window in exactly that profile. Use it whenever they name a Chrome profile or account, or Chrome shows \"Who's using Chrome?\".", ["name": str, "profile": str], ["name"]),
         fn("open_url", "Open a web address, an app link or a folder/file path, and wait until it's in front. app: which app to open it in (e.g. \"Safari\") — set it whenever the user names a browser, otherwise it opens in their default browser. Useful app links: maps://?saddr=Phoenix&daddr=Tucson (directions), maps://?q=Tucson, x-apple.systempreferences:com.apple.Displays-Settings.extension (also Wi-Fi: com.apple.wifi-settings-extension, Bluetooth: com.apple.BluetoothSettings, Battery: com.apple.Battery-Settings.extension, Sound: com.apple.Sound-Settings.extension), mailto:a@b.com. Folders: ~/Downloads, ~/Desktop, ~/Documents.", ["url": str, "app": str], ["url"]),
         fn("wait", "Wait for something to load (ms, max 5000). Rarely needed: the screen is re-checked after every turn.", ["ms": num]),
         fn("draw", "Draw by hand on a transparent layer over the screen (pen strokes in the user's handwriting font). shape: note (text; a handwritten note card — x,y optional, pinned top right if left out; width optional), text (x,y,text,size: handwritten words), arrow/line (x,y,to_x,to_y), circle (x,y,radius, or width+height for an oval), rect/highlight (x,y,width,height; highlight = marker pen), freehand (points). Or give `element` instead of coordinates. Coordinates in screen units (stated with each screenshot).", [

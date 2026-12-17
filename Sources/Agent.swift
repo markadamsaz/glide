@@ -90,6 +90,10 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     // Commit gate: each time the user asks to save/submit/create, one commit button may be pressed (flagLock).
     /// Opening another app for a request that only named a kind of thing was put off once (look on screen first).
     var openDeferred = false
+    /// The latest live words (flagLock): compared with the finished transcript to catch a misheard request.
+    private var lastLiveText = "", lastLiveAt: CFAbsoluteTime = 0
+    /// Title of the front window at the last look, and its web address (runner queue).
+    var lastWindowTitle = "", lastURL: String?
     private var _commitAllowance = 0
     /// The last Save/Create-type button clicked for this request, and whether its one retry was used.
     private var _lastCommitLabel: String?, _commitRetried = false
@@ -647,7 +651,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             finalAfterLive = true
             Log.write("finished speaking (model already saw: \(seen))")
         }
-        inbox.append(t)
+        var forModel = t
+        if spoken {
+            flagLock.lock(); let live = lastLiveText; let at = lastLiveAt; lastLiveText = ""; flagLock.unlock()
+            if CFAbsoluteTimeGetCurrent() - at < 20, let note = Self.heardTwoWays(live: live, final: t) {
+                Log.write("speech disagrees: live \"\(live)\" vs final \"\(t)\"")
+                forModel = t + note
+            }
+        }
+        inbox.append(forModel)
         requests.append(t)
         if !spoken { DispatchQueue.main.async { self.hud.panel.resignKey(); NSApp.deactivate(); self.targetApp?.activate() } }
         if let seen = sawLive, Self.sameWords(seen, t), loopTask != nil {
@@ -675,6 +687,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     /// (open an app, go to a site) without waiting for the sentence to end. Never interrupts a step in progress.
     func livePartial(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { flagLock.lock(); lastLiveText = t; lastLiveAt = CFAbsoluteTimeGetCurrent(); flagLock.unlock() }
         if sessionActive, dictating { updateDictation(t); return }
         // Waiting for an OK: Apple's live words arrive at once, Whisper can take seconds. Answer from the live words.
         if sessionActive, confirmResolver != nil {
@@ -1046,6 +1059,16 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
         }
         s += "Cursor: \(Int(cur.x)),\(Int(cur.y))\n"
         s += "Frontmost app: \(scan.app)\(scan.window.isEmpty ? "" : " — window \"\(scan.window)\"")\(scan.url.map { " — address \($0.prefix(120))" } ?? "")\n"
+        lastWindowTitle = scan.window; lastURL = scan.url
+        if ChromeProfiles.isChrome(scan.app) {
+            let names = ChromeProfiles.list().map { "\"\($0.name)\"" }
+            if names.count > 1 {
+                s += "Chrome profiles (accounts): \(names.joined(separator: ", ")). The window title ends with the one in use. To use another, call open_app with name \"Google Chrome\" and that profile; never pick a profile by its picture.\n"
+            }
+            if scan.window == "Who's using Chrome?" {
+                s += "Chrome's profile picker is open. Don't click in it: call open_app with the profile the user named. If they didn't clearly name one of the profiles above, ask which one with `say` and call `done`.\n"
+            }
+        }
         if scan.app != "?" { s += AppMemory.shared.block(key) }
         if scan.elements.isEmpty {
             s += "Clickable elements: none found (use x,y from the screenshot).\n"
@@ -1422,6 +1445,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "type":
             ensureTargetFocused()
+            if let why = typingTheRequest(a["text"] as? String ?? "") {
+                batchAbort = true
+                Log.write("GUARD refused typing the request into a web search: \(why)")
+                return ("NOT typed: \(why)", false)
+            }
             if let id = num("element").map({ Int($0) }), let e = ax.lastElements[id], e.role == "PopUpButton" {
                 // A dropdown: open it, find the option in its menu and move to it with the arrow keys (or type its name).
                 let want = (a["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1616,15 +1644,36 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 return ("NOT opened: Glide is you. Its own windows are hidden from your screenshots and are moved out of the way when a task starts. Do what the user asked with the app they named.", false)
             }
             if let why = notNamedYet(name) { return (why, false) }
-            act("Opening \(name)")
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            p.arguments = ["-a", name]
-            p.standardError = FileHandle.nullDevice
-            do { try p.run(); p.waitUntilExit() } catch { return ("error: \(error.localizedDescription)", false) }
-            guard p.terminationStatus == 0 else { return ("error: no app called \(name)", false) }
+            // Chrome profiles: open the one the user named directly. Its picker shows only pictures, so picking
+            // there meant guessing (it once opened "Mark" for "Mark Adams AZ").
+            var openedProfile: ChromeProfiles.Profile?
+            if ChromeProfiles.isChrome(name) {
+                let all = ChromeProfiles.list()
+                let names = all.map { "\"\($0.name)\"" }.joined(separator: ", ")
+                if let ps = (a["profile"] as? String)?.trimmingCharacters(in: .whitespaces), !ps.isEmpty {
+                    guard let pr = ChromeProfiles.match(ps, in: all) else {
+                        return ("NOT opened: there is no Chrome profile called \"\(ps)\". The profiles are \(names). If you can't tell which one the user means, ask ONE short question with `say` and call `done`.", false)
+                    }
+                    openedProfile = pr
+                } else if let last = recentAsks.last, let pr = ChromeProfiles.named(in: last, in: all), ChromeProfiles.norm(pr.name).count >= 5 {
+                    openedProfile = pr
+                }
+            }
+            if let pr = openedProfile {
+                act("Opening Chrome (\(pr.name))")
+                Log.write("   open_app: Chrome profile \(pr.name) (\(pr.dir))")
+                guard ChromeProfiles.open(pr) else { return ("error: couldn't open Chrome's \(pr.name) profile", false) }
+            } else {
+                act("Opening \(name)")
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                p.arguments = ["-a", name]
+                p.standardError = FileHandle.nullDevice
+                do { try p.run(); p.waitUntilExit() } catch { return ("error: \(error.localizedDescription)", false) }
+                guard p.terminationStatus == 0 else { return ("error: no app called \(name)", false) }
+            }
             // Wait until it is really in front, so the next keystrokes land in it (not in the old app).
-            let want = name.lowercased().replacingOccurrences(of: ".app", with: "")
+            let want = ChromeProfiles.isChrome(name) ? "google chrome" : name.lowercased().replacingOccurrences(of: ".app", with: "")
             let deadline = Date().addingTimeInterval(5)
             var ready = false
             while Date() < deadline {
@@ -1640,6 +1689,9 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
                 expectedPID = f.processIdentifier; expectedName = f.localizedName ?? name
             }
             screenMoved = true; openedSinceLook = true
+            if let pr = openedProfile {
+                return (ready ? "opened Google Chrome in the \"\(pr.name)\" profile; it is now in front (the window title ends with the profile in use)" : "asked Chrome to open the \"\(pr.name)\" profile but it is not in front yet; check the screen", false)
+            }
             return (ready ? "opened \(name); it is now in front" : "asked macOS to open \(name) but it is not in front yet; check the screen", false)
 
         case "open_url":
@@ -2148,6 +2200,20 @@ extension Agent {
         if let b = front?.bundleIdentifier, b == "com.apple.keychainaccess" || b == "com.apple.Passwords" {
             return "Glide doesn't operate password apps."
         }
+        // Only what the user asked for. It once opened a random bookmark, pressed Sign In and searched a CRM
+        // after mishearing "Mark Adams AZ account": none of that was asked.
+        if ChromeProfiles.isChrome(front?.localizedName ?? ""), lastWindowTitle == "Who's using Chrome?" {
+            let names = ChromeProfiles.list().map { "\"\($0.name)\"" }.joined(separator: ", ")
+            return "this is Chrome's profile picker, which shows only pictures. Call open_app with name \"Google Chrome\" and the profile the user named (\(names)). If they didn't clearly name one, ask which with `say` and call `done`."
+        }
+        let asks = recentAsks.joined(separator: " ").lowercased()
+        if let l = label, l.range(of: #"^\W*(sign ?in|log ?in|sign in with .{1,30}|continue with .{1,30})\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+           asks.range(of: #"\b(sign|log|login|logged|signed)\b"#, options: .regularExpression) == nil {
+            return "\"\(l)\" signs in to an account, and the user didn't ask to sign in. Don't explore: if you're unsure what they want, ask ONE short question with `say` and call `done`."
+        }
+        if let bm = ax.bookmarkAt(p), notNamedYet(bm) != nil {
+            return "\"\(bm)\" is a bookmark the user never named. Only open what they asked for; if their words don't clearly say what they want, ask ONE short question with `say` and call `done`."
+        }
         return nil
     }
 
@@ -2216,6 +2282,37 @@ extension Agent {
         }
         Log.write("GUARD refused open \(target): the user never named it")
         return "NOT opened: the user never mentioned \"\(target)\". Don't guess apps, websites or addresses. Do it in what's already on screen; if that isn't possible or you're unsure where they mean, ask ONE short question with `say` (e.g. \"Where should I add the lead?\") and call `done`. They'll answer."
+    }
+
+    /// Typing the user's own words into a web search when they never asked to search: that is acting out a guess
+    /// (it once googled "mark add items ac account", a misheard "Mark Adams AZ account").
+    func typingTheRequest(_ text: String) -> String? {
+        let browsers: Set<String> = ["com.google.Chrome", "com.apple.Safari", "company.thebrowser.Browser", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.Browser"]
+        guard let b = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, browsers.contains(b) else { return nil }
+        let url = (lastURL ?? "").lowercased()
+        let searchPage = url.isEmpty || url.contains("google.") || url.contains("bing.com") || url.contains("duckduckgo") || url.contains("newtab")
+            || lastWindowTitle.hasPrefix("New Tab") || lastWindowTitle.contains("Google Search")
+        guard searchPage else { return nil }
+        let asks = recentAsks.joined(separator: " ").lowercased()
+        if asks.isEmpty || asks.range(of: #"\b(search|google|look ?up|find|type|write|enter|put|look for|go to)\b"#, options: .regularExpression) != nil { return nil }
+        func words(_ s: String) -> [String] { s.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { $0.count >= 2 } }
+        let tw = words(text), aw = Set(words(asks))
+        guard tw.count >= 3 else { return nil }
+        let same = tw.filter { aw.contains($0) }.count
+        guard Double(same) / Double(tw.count) >= 0.6 else { return nil }
+        return "the user didn't ask to search the web; that is their request typed into a search box, which means you didn't understand it. Ask ONE short question with `say` about what they meant and call `done`."
+    }
+
+    /// The live words and the finished transcript disagree on a word that matters (often a name: live "Mark Adams",
+    /// final "mark, add items"): tell the model both, so it uses the one that makes sense or asks instead of guessing.
+    static func heardTwoWays(live: String, final: String) -> String? {
+        func words(_ s: String) -> [String] { s.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty } }
+        let stop: Set<String> = ["the", "and", "that", "this", "with", "into", "then", "just", "okay", "please", "can", "you", "for", "from", "what", "have", "there"]
+        let lw = words(live), fw = words(final)
+        guard lw.count >= 3, !fw.isEmpty else { return nil }
+        let missing = lw.filter { w in w.count >= 4 && !stop.contains(w) && !fw.contains { $0.hasPrefix(String(w.prefix(4))) || w.hasPrefix($0) && $0.count >= 4 } }
+        guard !missing.isEmpty else { return nil }
+        return " [Speech heard this two ways. Live: \"\(live)\". Final: \"\(final)\". One of them misheard (often a name). Use the version that makes sense for this screen; if neither clearly does, ask ONE short question with `say` (e.g. \"Which account did you mean?\") and call `done`. Never act out a guess.]"
     }
 
     /// Opening something generic the request clearly calls for: a web search, a map, a new email, a settings pane.

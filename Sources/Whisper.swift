@@ -35,7 +35,11 @@ final class WhisperListener {
             if let n = a.localizedName, !apps.contains(n) { apps.append(n) }
         }
         for n in ["Claude", "Glide", "Chrome", "Safari", "Gmail", "YouTube", "Finder", "Messages", "Mail", "Notes", "TextEdit"] where !apps.contains(n) { apps.append(n) }
-        var s = "Voice commands to a Mac assistant called Glide: open, click, type, send, search, go to. Apps: " + apps.joined(separator: ", ") + "."
+        var s = "Voice commands to a Mac assistant called Glide: open, click, type, send, search, go to."
+        // Names said most often and misheard most: Chrome profile names ("Mark Adams AZ" came out "mark, add items").
+        let profiles = ChromeProfiles.list().map { ChromeProfiles.spoken($0.name) }
+        if !profiles.isEmpty { s += " Chrome profiles: " + profiles.joined(separator: ", ") + "." }
+        s += " Apps: " + apps.joined(separator: ", ") + "."
         if s.count > 480 { s = String(s.prefix(480)) }
         return s
     }

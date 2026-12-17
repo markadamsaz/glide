@@ -223,6 +223,28 @@ final class AXScanner {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
+    /// The name of the browser bookmark at p (a button in Chrome's "Bookmarks" toolbar), or nil.
+    func bookmarkAt(_ p: CGPoint) -> String? {
+        var el: AXUIElement?
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.05)
+        guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &el) == .success, let el else { return nil }
+        var cur: AXUIElement? = el
+        var name: String?
+        for _ in 0..<4 {
+            guard let c = cur else { break }
+            let role: String? = copy(c, "AXRole")
+            if role == "AXToolbar" {
+                let d: String? = copy(c, "AXDescription")
+                return d == "Bookmarks" ? (name ?? "a bookmark") : nil
+            }
+            if name == nil, let t: String = copy(c, "AXTitle"), !t.isEmpty { name = t }
+            else if name == nil, let t: String = copy(c, "AXDescription"), !t.isEmpty { name = t }
+            cur = copy(c, "AXParent")
+        }
+        return nil
+    }
+
     /// Reads one attribute. Accessibility objects are type-checked by hand: Swift's `as?` can't
     /// tell CF types apart and would happily treat a string as an element.
     private func copy<T>(_ el: AXUIElement, _ attr: String) -> T? {
