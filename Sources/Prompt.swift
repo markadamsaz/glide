@@ -240,8 +240,8 @@ enum Prompt {
             "text": str, "submit": ["type": "boolean"], "replace": ["type": "boolean"], "continues": ["type": "boolean"],
             "element": ["type": "integer", "description": "optional id of the text field to type into: Glide clicks it first. In a search or filter box type ONE telling word or number (\"5600\", not \"5600 control valve\"): apps word things differently"],
         ], ["text"]),
-        fn("dictate", "Start live dictation into the focused field while the user is still speaking: types `text` now, then Glide types the rest of their words itself as they say them and fixes the punctuation when they finish. after = the exact words they said right before the text (e.g. \"say that\", \"the note is\"); empty if the whole utterance is the text.", [
-            "text": str, "after": str, "continues": ["type": "boolean"],
+        fn("dictate", "Start live dictation into the focused field while the user is still speaking: types `text` now, then Glide types the rest of their words itself as they say them and fixes the punctuation when they finish. after = the exact words they said right before the text (e.g. \"say that\", \"the note is\"); empty if the whole utterance is the text. element = the text box to write in (Glide clicks it first): always give it unless the cursor is already in that box.", [
+            "text": str, "after": str, "continues": ["type": "boolean"], "element": ["type": "integer"],
         ], ["text", "after"]),
         fn("key", "Press a key or shortcut, e.g. \"cmd+t\", \"return\", \"esc\", \"tab\", \"left\", \"cmd+shift+4\".", [
             "keys": str, "repeat": ["type": "integer"],

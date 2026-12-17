@@ -479,7 +479,11 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     private(set) var phoneVoice: Voice?
 
     /// Whether the phone should stream its mic here (true) or send finished sentences for Whisper (false).
-    var phoneStreams: Bool { settings.speechEngine == "apple" && Voice.phoneStreamAvailable }
+    /// Off unless turned on (defaults write local.glide.app phoneStream -bool true): with a real iPhone's mic Apple's
+    /// engine heard stutters ("for, for, for…") where Whisper hears the same audio fine, so the phone keeps Whisper.
+    var phoneStreams: Bool {
+        UserDefaults.standard.bool(forKey: "phoneStream") && settings.speechEngine == "apple" && Voice.phoneStreamAvailable
+    }
 
     private func startPhoneVoice() {
         guard phoneVoice == nil, phoneStreams else { return }
@@ -1523,6 +1527,15 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
 
         case "dictate":
             ensureTargetFocused()
+            if let id = num("element").map({ Int($0) }), let e = ax.lastElements[id],
+               !["Button", "Link", "MenuItem", "CheckBox", "RadioButton", "Image", "Row", "Cell", "Tab"].contains(e.role) {
+                // Dictate into a named field: click it first (a chat box usually isn't focused yet).
+                let p = CGPoint(x: e.frame.midX, y: e.frame.midY)
+                avoidHUD(p)
+                pointAndClick(p)
+                hud.setClickThrough(false)
+                usleep(80_000)
+            }
             let text = (a["text"] as? String ?? "").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             if let why = typingForbidden(text) { batchAbort = true; return ("NOT typed: \(why)", false) }
             if let why = keyboardBlocked() { return (why, false) }
@@ -1530,7 +1543,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             if !["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea"].contains(focus) {
                 // Nothing to write into: the words would go nowhere (or trigger shortcuts).
                 Log.write("   dictate: no text field has focus (\(focus))")
-                return ("NOT typed: no text field has focus. Use `type` with the field's element id (Glide clicks it first).", false)
+                return ("NOT typed: no text field has focus. Call dictate again with the field's element id (Glide clicks it first).", false)
             }
             act("Writing what you say")
             let prefixed = continuation(text, explicit: (a["continues"] as? Bool) == true)

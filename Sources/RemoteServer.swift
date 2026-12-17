@@ -19,6 +19,8 @@ final class RemoteServer: ObservableObject {
     /// The Mac's speech engine listening to the phone (queue q), and whether streaming works at all.
     private var phoneVoice: Voice?
     private var streamOK = true
+    /// The one phone connection whose mic is heard: the last one to turn its mic on (queue q).
+    private var streamOwner: ObjectIdentifier?
 
     func setPhoneVoice(_ v: Voice?) { q.async { self.phoneVoice = v } }
 
@@ -219,6 +221,7 @@ final class RemoteServer: ObservableObject {
         client.onClose = { [weak self, weak client] in
             guard let self, let client else { return }
             self.clients[client.id] = nil
+            if self.streamOwner == ObjectIdentifier(client) { self.streamOwner = self.clients.values.first { $0.micOn }.map(ObjectIdentifier.init) }
             Log.write("remote: \(client.deviceName) disconnected")
             self.syncPhoneMic()
             self.updateSleepAssertion()
@@ -253,7 +256,9 @@ final class RemoteServer: ObservableObject {
             guard d.first == 2 else { return }   // 2 = 16 kHz mono Int16 PCM chunk
             if !c.recording {
                 // Streaming: the phone's mic goes straight into the Mac's speech engine (same as the Mac's mic).
-                if c.micOn, !snap.locked, let v = phoneVoice { v.feedPhone(d.dropFirst()) }
+                // Only one connection's mic is heard (Glide can be open twice on a phone: two copies of the same
+                // voice interleaved turn every word into a stutter).
+                if c.micOn, !snap.locked, streamOwner == ObjectIdentifier(c), let v = phoneVoice { v.feedPhone(d.dropFirst()) }
                 return
             }
             if c.audio.count < 16000 * 2 * 60 { c.audio.append(d.dropFirst()) }  // max 60 s
@@ -296,6 +301,8 @@ final class RemoteServer: ObservableObject {
                 DispatchQueue.main.async { self.agent?.haltTask(hold: true) }   // stays stopped until resumed
             case "mic":
                 c.micOn = j["on"] as? Bool ?? false
+                if c.micOn { streamOwner = ObjectIdentifier(c) }
+                else if streamOwner == ObjectIdentifier(c) { streamOwner = clients.values.first { $0.micOn }.map(ObjectIdentifier.init) }
                 syncPhoneMic()
             case "confirm":
                 let ok = j["ok"] as? Bool ?? false

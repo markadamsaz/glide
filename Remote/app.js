@@ -662,7 +662,7 @@ document.addEventListener('visibilitychange', () => {
 
 // Hands-free: the mic stays on until you turn it off. Each time you speak and then pause,
 // that sentence goes to Glide (same Whisper path as before), like the Mac's always-on mic.
-const PREROLL = 5;            // 100 ms chunks kept from just before you start talking
+const PREROLL = 8;            // 100 ms chunks kept from just before you start talking (0.8 s: first words aren't cut)
 A.pre = []; A.floor = 0; A.loudSince = 0; A.lastLoud = 0; A.uttStart = 0; A.loudMs = 0; A.lastTick = 0; A.quietUntil = 0;
 
 function onPCM(buf) {
@@ -670,7 +670,7 @@ function onPCM(buf) {
     // The Mac hears the phone exactly like its own mic: every word, from the first, by the same engine.
     // Not while Glide is talking, so it doesn't hear itself.
     const glideTalking = ('speechSynthesis' in window && speechSynthesis.speaking) || now() < A.playingUntil;
-    if (glideTalking || S.info.locked || S.info.screensaver) return;
+    if (glideTalking || document.hidden || S.info.locked || S.info.screensaver) return;
     const out = new Uint8Array(buf.byteLength + 1);
     out[0] = 2; out.set(new Uint8Array(buf), 1);
     if (S.ws && S.ws.readyState === 1) S.ws.send(out.buffer);
@@ -691,14 +691,15 @@ function vadTick() {
   const t = now(), lvl = A.level, dt = A.lastTick ? Math.min(100, t - A.lastTick) : 16;
   A.lastTick = t;
   if (!S.rec) A.floor = !A.floor ? lvl : lvl < A.floor ? A.floor * 0.9 + lvl * 0.1 : A.floor * 0.997 + lvl * 0.003;
-  const thr = Math.max(0.09, A.floor * 2.2 + 0.05);
+  // Low enough for a whisper: anything clearly above the room's own hum starts listening (Whisper drops noise).
+  const thr = Math.max(0.025, A.floor * 1.8 + 0.012);
   const speaking = ('speechSynthesis' in window && speechSynthesis.speaking) || t < A.playingUntil;
   if (speaking) A.quietUntil = t + 400;   // don't hear Glide's own voice
   if (S.stream) return;                     // the Mac finds where sentences start and end
   if (!S.rec) {
     if (t > A.quietUntil && lvl > thr) {
       if (!A.loudSince) A.loudSince = t;
-      if (t - A.loudSince > 120) beginUtterance();
+      if (t - A.loudSince > 80) beginUtterance();
     } else A.loudSince = 0;
   } else {
     if (lvl > thr * 0.8) { A.lastLoud = t; A.loudMs += dt; }
