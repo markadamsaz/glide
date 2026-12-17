@@ -77,6 +77,33 @@ if let i = args.firstIndex(of: "--render-assets") {
     MainActor.assumeIsolated { AssetRender.run(dir: dir) }
     exit(0)
 }
+if let i = args.firstIndex(of: "--speech-test"), i + 1 < args.count {
+    // Feeds a 16 kHz mono 16-bit WAV to the phone listener in real time and prints when each word arrives.
+    let data = try! Data(contentsOf: URL(fileURLWithPath: args[i + 1])).dropFirst(44)
+    let v = Voice(); v.silenceGap = 0.9
+    let t0 = Date()
+    func ms() -> Int { Int(Date().timeIntervalSince(t0) * 1000) }
+    v.onPartial = { print("\(ms()) ms  partial: \($0)") }
+    v.onUtterance = { print("\(ms()) ms  FINISHED: \($0)") }
+    v.startPhone { ok in
+        print("\(ms()) ms  ready \(ok)")
+        DispatchQueue.global().async {
+            let start = Date(); var k = 0
+            let chunk = Int(args.count > i + 2 ? args[i + 2] : "3200")!
+            var off = data.startIndex
+            while off < data.endIndex {
+                let end = min(off + chunk, data.endIndex)
+                v.feedPhone(Data(data[off..<end])); off = end; k += 1
+                let due = start.addingTimeInterval(Double(k * chunk) / 32000)
+                Thread.sleep(until: due)
+            }
+            print("\(ms()) ms  audio done")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { exit(0) }
+        }
+    }
+    app.setActivationPolicy(.accessory)
+    app.run()
+}
 if args.contains("--cursor-demo") {
     // Shows the cloud and Glide's cursor flying to a few spots and clicking (no real clicks), then quits.
     app.setActivationPolicy(.accessory)

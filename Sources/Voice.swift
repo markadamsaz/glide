@@ -36,6 +36,25 @@ final class Voice: NSObject {
     private var modern: AnyObject?
     private var modernOn = false
     private var finishing = false
+    /// When the mic last heard someone talking (by loudness), and the room's quiet level. Guarded by `lock`.
+    private var loudAt: CFAbsoluteTime = 0
+    private var floor: Float = 0.1
+
+    /// Audio thread: loudness of one buffer (0...1). The engine sends words in bursts up to ~1.2 s apart, so a
+    /// sentence only ends once the sound has gone quiet too, not just the words.
+    private func noteLevel(_ lvl: Float) {
+        lock.lock()
+        floor = lvl < floor ? floor * 0.8 + lvl * 0.2 : floor * 0.998 + lvl * 0.002
+        if lvl > max(0.22, floor + 0.15) { loudAt = CFAbsoluteTimeGetCurrent() }
+        lock.unlock()
+    }
+
+    private static func level(_ ch: UnsafePointer<Float>, _ n: Int) -> Float {
+        var sum: Float = 0
+        for i in 0..<n { sum += ch[i] * ch[i] }
+        let db = 20 * log10(max(sqrt(sum / Float(max(1, n))), 1e-6))
+        return max(0, min(1, (db + 52) / 38))   // ~-52 dB (room) → 0, ~-14 dB (loud speech) → 1
+    }
 
     static func requestPermissions(whisper: Bool = false, _ done: @escaping (Bool) -> Void) {
         if whisper { // Whisper needs only the mic; Speech Recognition (live words while you talk) is a bonus
@@ -49,6 +68,51 @@ final class Voice: NSObject {
                 DispatchQueue.main.async { done(st == .authorized && mic) }
             }
         }
+    }
+
+    /// Hears a paired phone instead of this Mac's mic: the phone streams its audio here (feedPhone) and the very
+    /// same engine and pause logic turn it into words, so the phone listens exactly like the Mac.
+    private(set) var external = false
+    static let phoneFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+
+    /// Phone mode needs Apple's new engine (macOS 26).
+    static var phoneStreamAvailable: Bool {
+        if #available(macOS 26.0, *) { return SpeechTranscriber.isAvailable }
+        return false
+    }
+
+    /// Start listening to the phone. done(false) = the engine couldn't start.
+    func startPhone(_ done: @escaping (Bool) -> Void) {
+        guard !running, #available(macOS 26.0, *) else { done(running); return }
+        external = true; useWhisper = false; running = true
+        let m = ModernSpeech()
+        modern = m
+        m.onText = { [weak self] t in self?.heard(t) }
+        Task { [weak self] in
+            let ok = await m.prepare(micFormat: Voice.phoneFormat)
+            DispatchQueue.main.async {
+                guard let self, self.running else { m.stop(); return }
+                self.modernOn = ok
+                if !ok { self.running = false; self.modern = nil }
+                Log.write(ok ? "voice: the phone's mic goes through Apple's new on-device speech engine (same as the Mac)" : "voice: phone stream unavailable")
+                done(ok)
+            }
+        }
+    }
+
+    /// Any thread: 16 kHz mono Int16 samples from the phone.
+    func feedPhone(_ pcm: Data) {
+        guard external, running, modernOn, !muted, #available(macOS 26.0, *), let m = modern as? ModernSpeech else { return }
+        let n = pcm.count / 2
+        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: Voice.phoneFormat, frameCapacity: AVAudioFrameCount(n)) else { return }
+        buf.frameLength = AVAudioFrameCount(n)
+        let out = buf.floatChannelData![0]
+        pcm.withUnsafeBytes { raw in
+            let src = raw.bindMemory(to: Int16.self)
+            for i in 0..<n { out[i] = Float(src[i]) / 32768 }
+        }
+        noteLevel(Voice.level(out, n))
+        m.feed(buf)
     }
 
     func start() {
@@ -74,11 +138,8 @@ final class Voice: NSObject {
             if self.onLevel != nil || self.useWhisper {
                 var lvl: Float = 0
                 if !self.isMuted, let ch = buf.floatChannelData?[0], buf.frameLength > 0 {
-                    let n = Int(buf.frameLength)
-                    var sum: Float = 0
-                    for i in 0..<n { sum += ch[i] * ch[i] }
-                    let db = 20 * log10(max(sqrt(sum / Float(n)), 1e-6))
-                    lvl = max(0, min(1, (db + 52) / 38))   // ~-52 dB (room) → 0, ~-14 dB (loud speech) → 1
+                    lvl = Voice.level(ch, Int(buf.frameLength))
+                    self.noteLevel(lvl)
                 }
                 DispatchQueue.main.async { self.onLevel?(lvl) }
                 if self.useWhisper {
@@ -131,8 +192,10 @@ final class Voice: NSObject {
         guard running else { return }
         running = false
         debounce?.cancel()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if !external {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
         lock.lock()
         request?.endAudio(); task?.cancel(); request = nil; task = nil
         lock.unlock()
@@ -188,11 +251,25 @@ final class Voice: NSObject {
         }
     }
 
-    private func scheduleFinish() {
+    private func scheduleFinish(after delay: Double? = nil) {
         debounce?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.finish() }
+        if delay == nil { wordsAt = CFAbsoluteTimeGetCurrent() }
+        let w = DispatchWorkItem { [weak self] in self?.finishIfQuiet() }
         debounce = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + silenceGap, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (delay ?? silenceGap), execute: w)
+    }
+    private var wordsAt: CFAbsoluteTime = 0
+
+    /// No new words for a moment: end the sentence only if the sound is quiet too (the next words may just be
+    /// late). Noise with no words (music, a fan) can hold it open for at most 3 s.
+    private func finishIfQuiet() {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock(); let quietFor = now - loudAt; lock.unlock()
+        if modernOn, quietFor < silenceGap, now - wordsAt < 3 {
+            scheduleFinish(after: max(0.1, silenceGap - quietFor))
+            return
+        }
+        finish()
     }
 
     private func finish() {

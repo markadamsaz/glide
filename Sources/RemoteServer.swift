@@ -16,6 +16,17 @@ final class RemoteServer: ObservableObject {
 
     static let macName = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac"
     weak var agent: Agent?
+    /// The Mac's speech engine listening to the phone (queue q), and whether streaming works at all.
+    private var phoneVoice: Voice?
+    private var streamOK = true
+
+    func setPhoneVoice(_ v: Voice?) { q.async { self.phoneVoice = v } }
+
+    /// The phone's audio can't be heard live (engine failed): phones go back to sending finished sentences.
+    func setStreaming(_ on: Bool) {
+        streamOK = on
+        q.async { for c in self.clients.values { c.sendText(self.json(["t": "mode", "stream": on])) } }
+    }
     let auth = RemoteAuth()
     @Published private(set) var running = false
     @Published private(set) var connected: [String: String] = [:]   // client id -> device name (main thread)
@@ -239,7 +250,12 @@ final class RemoteServer: ObservableObject {
     private func handle(_ m: WSMessage, from c: RemoteClient) {
         switch m {
         case .binary(let d):
-            guard d.first == 2, c.recording else { return }   // 2 = 16 kHz mono Int16 PCM chunk
+            guard d.first == 2 else { return }   // 2 = 16 kHz mono Int16 PCM chunk
+            if !c.recording {
+                // Streaming: the phone's mic goes straight into the Mac's speech engine (same as the Mac's mic).
+                if c.micOn, !snap.locked, let v = phoneVoice { v.feedPhone(d.dropFirst()) }
+                return
+            }
             if c.audio.count < 16000 * 2 * 60 { c.audio.append(d.dropFirst()) }  // max 60 s
         case .text(let s):
             guard let j = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any], let t = j["t"] as? String else { return }
@@ -416,7 +432,7 @@ final class RemoteServer: ObservableObject {
             lastDrawJSON = json(ds.map { RemoteServer.encode($0, in: b) })
         }
         let overlay = "{\"t\":\"draw\",\"font\":\(json([Settings.shared.drawFont]).dropFirst().dropLast()),\"items\":\(lastDrawJSON)}"
-        let hello = json(["t": "hello", "mac": Self.macName, "w": b.width, "h": b.height])
+        let hello = json(["t": "hello", "mac": Self.macName, "w": b.width, "h": b.height, "stream": a.phoneStreams && streamOK])
         let locked = lockState.locked || lockState.saver
         q.async {
             self.snap.hud = hud; self.snap.info = info; self.snap.cursor = cursor; self.snap.overlay = overlay

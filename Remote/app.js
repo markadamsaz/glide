@@ -211,7 +211,8 @@ function onText(raw) {
   let m;
   try { m = JSON.parse(raw); } catch (_) { return; }
   switch (m.t) {
-    case 'hello': S.screenW = m.w || S.screenW; $('#mac-name').textContent = m.mac || 'Mac'; break;
+    case 'hello': S.screenW = m.w || S.screenW; $('#mac-name').textContent = m.mac || 'Mac'; S.stream = !!m.stream; break;
+    case 'mode': S.stream = !!m.stream; break;   // the Mac can't hear the stream: back to sentence by sentence
     case 'hud': renderHUD(m); break;
     case 'info': renderInfo(m); break;
     case 'draw': S.items = m.items || []; S.font = m.font || S.font; inkDirty = true; break;
@@ -665,6 +666,16 @@ const PREROLL = 5;            // 100 ms chunks kept from just before you start t
 A.pre = []; A.floor = 0; A.loudSince = 0; A.lastLoud = 0; A.uttStart = 0; A.loudMs = 0; A.lastTick = 0; A.quietUntil = 0;
 
 function onPCM(buf) {
+  if (S.stream && S.micOn && !S.rec && !A.flushing) {
+    // The Mac hears the phone exactly like its own mic: every word, from the first, by the same engine.
+    // Not while Glide is talking, so it doesn't hear itself.
+    const glideTalking = ('speechSynthesis' in window && speechSynthesis.speaking) || now() < A.playingUntil;
+    if (glideTalking || S.info.locked || S.info.screensaver) return;
+    const out = new Uint8Array(buf.byteLength + 1);
+    out[0] = 2; out.set(new Uint8Array(buf), 1);
+    if (S.ws && S.ws.readyState === 1) S.ws.send(out.buffer);
+    return;
+  }
   if (S.rec || A.flushing) {
     const out = new Uint8Array(buf.byteLength + 1);
     out[0] = 2; out.set(new Uint8Array(buf), 1);
@@ -683,6 +694,7 @@ function vadTick() {
   const thr = Math.max(0.09, A.floor * 2.2 + 0.05);
   const speaking = ('speechSynthesis' in window && speechSynthesis.speaking) || t < A.playingUntil;
   if (speaking) A.quietUntil = t + 400;   // don't hear Glide's own voice
+  if (S.stream) return;                     // the Mac finds where sentences start and end
   if (!S.rec) {
     if (t > A.quietUntil && lvl > thr) {
       if (!A.loudSince) A.loudSince = t;
@@ -1040,11 +1052,11 @@ function frame(t) {
     drawCloud(cv, secs, cv.classList.contains('sleepy') ? 0 : 0.05 + 0.05 * Math.sin(secs * 2), busy);
   });
   const st = S.hud.state, busy = st === 'thinking' || st === 'acting';
-  orbLvl += ((S.micOn ? A.level * (S.rec ? 1.4 : 0.8) : 0) - orbLvl) * 0.35;
+  orbLvl += ((S.micOn ? A.level * (S.rec || (S.stream && S.hud.hearing) ? 1.4 : 0.8) : 0) - orbLvl) * 0.35;
   drawCloud(orbCv, secs, Math.min(1, orbLvl), busy, 0.6);
   if (talking()) {
     // The sound bar follows your voice: taller as you speak louder, a gentle ripple across the bars.
-    const lv = Math.min(1, (S.rec ? A.level : (S.hud.level || 0) * 1.2 + 0.15) * 1.6);
+    const lv = Math.min(1, (S.rec || (S.stream && S.micOn) ? A.level : (S.hud.level || 0) * 1.2 + 0.15) * 1.6);
     barEls.forEach((b, i) => {
       const wave = 0.55 + 0.45 * Math.sin(secs * 9 + i * 0.9);
       const shape = 1 - Math.abs(i - (barEls.length - 1) / 2) / barEls.length;

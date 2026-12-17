@@ -39,13 +39,15 @@ final class HUDModel: ObservableObject {
     @Published var cost: Double = 0
     var requestStartCost: Double = 0   // session cost when the current request began (Glide Remote shows the difference)
     @Published var micOn = true
+    /// A paired phone's mic is on and heard by Glide's speech engine.
+    var phoneMic = false
     /// "Use this Mac's microphone" is off in Settings.
     @Published var micBlocked = false
     @Published var lastStepMs: Int = 0
     @Published var typing = false
     private(set) var heardAt = Date.distantPast
     /// The user is talking right now (words arriving or the mic is loud): show listening, never "Thinking".
-    var hearing: Bool { micOn && (Date().timeIntervalSince(heardAt) < 1.2 || level > 0.2) }
+    var hearing: Bool { (micOn || phoneMic) && (Date().timeIntervalSince(heardAt) < 1.2 || level > 0.2) }
     private(set) var replyAt = Date.distantPast
 
     /// Smoothed mic loudness 0...1 (fast attack, slow release). Read every frame by the blob,

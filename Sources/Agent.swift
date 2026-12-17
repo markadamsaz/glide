@@ -371,6 +371,8 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     func setPhoneMic(_ on: Bool) {
         phoneMicOn = on
         voice?.heldOff = on
+        if on { startPhoneVoice() } else { stopPhoneVoice() }
+        m.set { $0.phoneMic = on && self.phoneStreams }
         Log.write("phone mic \(on ? "on: Mac mic paused" : (!settings.macMicAllowed ? "off: Mac mic stays off (Settings)" : voice?.running == true ? "off: Mac mic listening" : "off: Mac mic stays off (turned off)"))")
         if on { resume("phone mic turned on") }
     }
@@ -441,31 +443,61 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
             // natural mid-sentence pause inside one request.
             v.silenceGap = whisper ? max(1.0, self.settings.speed.silenceGap) : max(0.9, self.settings.speed.silenceGap)
             Log.write("voice: \(whisper ? "Whisper (\(self.settings.whisperModel))" : "Apple on-device"), gap \(v.silenceGap)s")
-            v.onPartial = { [weak self] t in
-                guard let self else { return }
-                self.m.set { $0.heard = t }
-                // "Go ahead" / "no" is two words: the live path below only sees 3+. Answer a waiting confirm at once.
-                // A no counts at once; a yes only once Apple's guess has held for 0.3 s ("yeah… no" must not approve).
-                guard self.confirmResolver != nil else { return }
-                switch ConfirmWords.classify(t) {
-                case .decline: self.livePartial(t)
-                case .approve:
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                        guard let self, self.confirmResolver != nil, self.m.heard == t else { return }
-                        self.livePartial(t)
-                    }
-                case .unclear: break
-                }
-            }
-            v.onLevel = { [weak self] l in self?.m.push(level: l) }
-            v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true, macMic: true) }
-            v.onLivePartial = { [weak self] t in self?.livePartial(t) }
-            v.onError = { [weak self] e in self?.m.set { $0.reply = e } }
+            wire(v, macMic: true)
             v.heldOff = self.phoneMicOn
             self.voice = v
             v.start()
             self.m.set { $0.micOn = true }
         }
+    }
+
+    /// What the words heard do, the same for the Mac's mic and the phone's.
+    private func wire(_ v: Voice, macMic: Bool) {
+        v.onPartial = { [weak self] t in
+            guard let self else { return }
+            self.m.set { $0.heard = t }
+            // "Go ahead" / "no" is two words: the live path below only sees 3+. Answer a waiting confirm at once.
+            // A no counts at once; a yes only once Apple's guess has held for 0.3 s ("yeah… no" must not approve).
+            guard self.confirmResolver != nil else { return }
+            switch ConfirmWords.classify(t) {
+            case .decline: self.livePartial(t)
+            case .approve:
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self, self.confirmResolver != nil, self.m.heard == t else { return }
+                    self.livePartial(t)
+                }
+            case .unclear: break
+            }
+        }
+        if macMic { v.onLevel = { [weak self] l in self?.m.push(level: l) } }
+        v.onUtterance = { [weak self] t in self?.userInput(t, spoken: true, macMic: macMic) }
+        v.onLivePartial = { [weak self] t in self?.livePartial(t) }
+        v.onError = { [weak self] e in self?.m.set { $0.reply = e } }
+    }
+
+    /// The phone's mic, heard by the same engine and pause logic as the Mac's (see Voice.startPhone).
+    private(set) var phoneVoice: Voice?
+
+    /// Whether the phone should stream its mic here (true) or send finished sentences for Whisper (false).
+    var phoneStreams: Bool { settings.speechEngine == "apple" && Voice.phoneStreamAvailable }
+
+    private func startPhoneVoice() {
+        guard phoneVoice == nil, phoneStreams else { return }
+        let v = Voice()
+        v.silenceGap = max(0.9, settings.speed.silenceGap)
+        wire(v, macMic: false)
+        phoneVoice = v
+        v.startPhone { [weak self] ok in
+            guard let self, self.phoneVoice === v else { return }
+            if ok { RemoteServer.shared.setPhoneVoice(v); return }
+            self.phoneVoice = nil
+            RemoteServer.shared.setStreaming(false)   // the phone goes back to sending finished sentences
+        }
+    }
+
+    private func stopPhoneVoice() {
+        RemoteServer.shared.setPhoneVoice(nil)
+        phoneVoice?.stop(); phoneVoice = nil
     }
 
     private func toggleMic() {
@@ -1066,7 +1098,7 @@ final class Agent: NSObject, AVSpeechSynthesizerDelegate {
     // MARK: actions (run on ActionRunner.queue)
 
     private static let sensitive = try! NSRegularExpression(
-        pattern: #"\b(send|delete|remove|erase|trash|pay|payment|buy|purchase|place order|order now|checkout|check out|transfer|submit|publish|post|tweet|empty|sign out|log out|unsubscribe|uninstall)\b"#,
+        pattern: #"\b(send|delete|remove|erase|trash|pay|payment|buy|purchase|place order|order now|checkout|check out|transfer|submit|publish|post|tweet|empty|sign out|log out|unsubscribe|uninstall|push|deploy|merge|commit|release|ship)\b"#,
         options: [.caseInsensitive])
 
     private func isSensitive(_ s: String?) -> Bool {
